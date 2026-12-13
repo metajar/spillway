@@ -1,0 +1,1496 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="light">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Spillway — VPP DDoS Scrubber &amp; FlowSpec Console</title>
+  <link rel="stylesheet" href="/static/css/app.css">
+</head>
+<body>
+  <!-- LOGIN VIEW -->
+  <div id="login-view" class="login-shell hidden">
+    <div class="login-frame">
+      <div class="login-rail">
+        <div class="brand-lockup">
+          <span class="brand-glyph" aria-hidden="true">
+            <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="square" stroke-linejoin="miter">
+              <path d="M4 5h16M4 12h11M4 19h7"/>
+              <path d="M17 14l4 4m0-4l-4 4"/>
+            </svg>
+          </span>
+          <div>
+            <div class="brand-name">Spillway</div>
+            <div class="brand-sub">FD.io VPP DDoS Scrubber</div>
+          </div>
+        </div>
+        <p class="login-rail-note">
+          Line-rate RFC 8955/8956 FlowSpec filtering, active SYN/DNS/UDP scrubbing, arbitrary bit/byte offsets, named IP sets, and autonomous per-VIP mitigation.
+        </p>
+        <dl class="login-facts">
+          <div><dt>Data Plane</dt><dd>VPP TupleMerge + Active Scrub</dd></div>
+          <div><dt>Controls</dt><dd>RBAC, Snapshots, BGP &amp; Fleet Sync</dd></div>
+          <div><dt>Telemetry</dt><dd>Live Datapath + Prometheus /metrics</dd></div>
+        </dl>
+      </div>
+
+      <div class="login-main">
+        <h1>Sign in to console</h1>
+        <p class="login-lead">Authenticate with your operator credentials to inspect and manage the scrubber.</p>
+
+        <form id="login-form" class="login-form" autocomplete="on">
+          <div class="field">
+            <label for="login-username">Username</label>
+            <input id="login-username" name="username" type="text" required autocomplete="username" placeholder="admin">
+          </div>
+          <div class="field">
+            <label for="login-password">Password</label>
+            <div class="input-with-btn">
+              <input id="login-password" name="password" type="password" required autocomplete="current-password" placeholder="Enter password">
+              <button type="button" id="toggle-pw-btn" class="btn btn-ghost btn-icon" title="Show or hide password" aria-label="Toggle password visibility">
+                <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+                  <path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7z"/>
+                  <circle cx="12" cy="12" r="3"/>
+                </svg>
+              </button>
+            </div>
+          </div>
+          <div id="login-error" class="alert alert-error hidden" role="alert"></div>
+          <button type="submit" id="login-submit" class="btn btn-primary btn-full">Sign in</button>
+        </form>
+      </div>
+    </div>
+  </div>
+
+  <!-- MAIN WORKSPACE -->
+  <div id="app-view" class="app-layout hidden">
+    <!-- LEFT ARCHITECTURAL RAIL -->
+    <aside class="sidebar" aria-label="Primary navigation">
+      <div class="sidebar-top">
+        <div class="brand-lockup">
+          <span class="brand-glyph" aria-hidden="true">
+            <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="square" stroke-linejoin="miter">
+              <path d="M4 5h16M4 12h11M4 19h7"/>
+              <path d="M17 14l4 4m0-4l-4 4"/>
+            </svg>
+          </span>
+          <div>
+            <div class="brand-name">Spillway</div>
+            <div class="brand-sub" id="backend-label">Connecting…</div>
+          </div>
+        </div>
+
+        <div id="backend-pill" class="rail-status">
+          <span class="status-dot" aria-hidden="true"></span>
+          <span id="backend-state-text">Connected</span>
+        </div>
+
+        <nav class="rail-nav" role="tablist">
+          <button class="rail-nav-btn active" data-tab="rules" role="tab" aria-selected="true">
+            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+              <line x1="4" y1="6" x2="20" y2="6"/><line x1="4" y1="12" x2="20" y2="12"/><line x1="4" y1="18" x2="14" y2="18"/>
+            </svg>
+            <span>Ruleset</span>
+            <span id="nav-rules-badge" class="rail-count mono">0</span>
+          </button>
+
+          <button class="rail-nav-btn" data-tab="interfaces" role="tab" aria-selected="false">
+            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+              <rect x="2" y="6" width="20" height="12" rx="2"/><line x1="6" y1="12" x2="6.01" y2="12"/><line x1="10" y1="12" x2="10.01" y2="12"/><line x1="14" y1="12" x2="18" y2="12"/>
+            </svg>
+            <span>Datapath &amp; Scrub</span>
+            <span id="nav-if-badge" class="rail-count mono">0</span>
+          </button>
+
+          <button class="rail-nav-btn" data-tab="ipsets" role="tab" aria-selected="false">
+            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+              <ellipse cx="12" cy="5" rx="9" ry="3"/><path d="M21 12c0 1.66-4 3-9 3s-9-1.34-9-3"/><path d="M3 5v14c0 1.66 4 3 9 3s9-1.34 9-3V5"/>
+            </svg>
+            <span>IP Sets &amp; Feeds</span>
+            <span id="nav-ipsets-badge" class="rail-count mono">0</span>
+          </button>
+
+          <button class="rail-nav-btn" data-tab="automation" role="tab" aria-selected="false">
+            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/>
+            </svg>
+            <span>VIPs &amp; BGP</span>
+            <span id="nav-incidents-badge" class="rail-count mono">0</span>
+          </button>
+
+          <button class="rail-nav-btn" data-tab="lab" role="tab" aria-selected="false">
+            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+              <polyline points="16 18 22 12 16 6"/><polyline points="8 6 2 12 8 18"/>
+            </svg>
+            <span>Packet Lab</span>
+          </button>
+
+          <button class="rail-nav-btn" data-tab="engine" role="tab" aria-selected="false">
+            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+              <rect x="3" y="3" width="7" height="7"/><rect x="14" y="3" width="7" height="7"/><rect x="14" y="14" width="7" height="7"/><rect x="3" y="14" width="7" height="7"/>
+            </svg>
+            <span>Engine &amp; Admin</span>
+            <span id="nav-tuples-badge" class="rail-count mono">0</span>
+          </button>
+        </nav>
+      </div>
+
+      <div class="sidebar-bottom">
+        <div class="rail-controls">
+          <label for="poll-select" class="rail-label">Telemetry poll</label>
+          <div class="rail-poll-row">
+            <select id="poll-select" class="rail-select">
+              <option value="2000">Every 2s</option>
+              <option value="5000" selected>Every 5s</option>
+              <option value="15000">Every 15s</option>
+              <option value="0">Paused</option>
+            </select>
+            <button id="refresh-btn" class="rail-icon-btn" title="Refresh now" aria-label="Refresh now">
+              <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+                <polyline points="23 4 23 10 17 10"/><polyline points="1 20 1 14 7 14"/>
+                <path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"/>
+              </svg>
+            </button>
+            <button id="theme-btn" class="rail-icon-btn" title="Switch daylight / graphite theme" aria-label="Toggle color theme">
+              <svg id="theme-icon-moon" viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/>
+              </svg>
+              <svg id="theme-icon-sun" class="hidden" viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+                <circle cx="12" cy="12" r="4.5"/><line x1="12" y1="2" x2="12" y2="4"/><line x1="12" y1="20" x2="12" y2="22"/>
+                <line x1="4.93" y1="4.93" x2="6.34" y2="6.34"/><line x1="17.66" y1="17.66" x2="19.07" y2="19.07"/>
+                <line x1="2" y1="12" x2="4" y2="12"/><line x1="20" y1="12" x2="22" y2="12"/>
+                <line x1="4.93" y1="19.07" x2="6.34" y2="17.66"/><line x1="17.66" y1="6.34" x2="19.07" y2="4.93"/>
+              </svg>
+            </button>
+          </div>
+        </div>
+
+        <div class="rail-user">
+          <div class="rail-user-info">
+            <span class="rail-label">Operator</span>
+            <span id="current-user" class="rail-username mono">admin</span>
+          </div>
+          <button id="logout-btn" class="rail-signout">Sign out</button>
+        </div>
+      </div>
+    </aside>
+
+    <!-- MAIN CONTENT COLUMN -->
+    <div class="workspace">
+      <section class="telemetry-strip" aria-label="Live data-plane telemetry">
+        <div class="telemetry-metrics">
+          <div class="t-cell">
+            <span class="t-label">Processed</span>
+            <span id="kpi-total-pps" class="t-val mono">0 pps</span>
+            <span id="kpi-total-meta" class="t-sub mono">0 bps L1 &middot; 0 pkts</span>
+          </div>
+          <div class="t-cell t-cell-drop">
+            <span class="t-label">Mitigated / Dropped</span>
+            <span class="t-val-row">
+              <span id="kpi-drop-pps" class="t-val mono">0 pps</span>
+              <span id="kpi-drop-ratio" class="t-ratio mono">0.0%</span>
+            </span>
+            <span id="kpi-drop-meta" class="t-sub mono">0 bps L1 &middot; 0 pkts</span>
+          </div>
+          <div class="t-cell">
+            <span class="t-label">Rules</span>
+            <span id="kpi-rules-total" class="t-val mono">0</span>
+            <span id="kpi-rules-split" class="t-sub">0 drop &middot; 0 police &middot; 0 permit</span>
+          </div>
+          <div class="t-cell">
+            <span class="t-label">Classifier &amp; Ports</span>
+            <span id="kpi-tm-badge" class="t-val">TupleMerge</span>
+            <span id="kpi-tuples-meta" class="t-sub">0 / 0 ports &middot; 0 tuples</span>
+          </div>
+        </div>
+
+        <div class="telemetry-right">
+          <div class="composition-wrap" title="Proportion of processed traffic passed vs mitigated">
+            <div class="composition-labels">
+              <span>Passed vs Mitigated</span>
+              <span id="composition-pct" class="mono">0.0% dropped</span>
+            </div>
+            <div class="composition-track" role="img" aria-label="Traffic mitigation share bar">
+              <div id="composition-pass" class="composition-pass" style="width: 100%"></div>
+              <div id="composition-drop" class="composition-drop" style="width: 0%"></div>
+            </div>
+          </div>
+          <button id="clear-counters-btn" class="btn btn-secondary btn-sm" title="Reset aggregate and per-rule counters">
+            Reset Counters
+          </button>
+        </div>
+      </section>
+
+      <!-- TAB 1: RULESET -->
+      <section id="tab-rules" class="tab-panel">
+        <div class="page-head">
+          <div>
+            <h1>FlowSpec Ruleset</h1>
+            <p class="page-desc">Evaluated top-to-bottom by <code>order</code>. Supports drop, policing, per-source rate limiting, DSCP/interface redirect, shadow dry-run, TTL auto-expiry, named IP sets, negation, and arbitrary bit/byte offsets.</p>
+          </div>
+          <div class="page-actions">
+            <button id="jump-snapshots-btn" class="btn btn-secondary">Snapshots</button>
+            <button id="open-templates-btn" class="btn btn-secondary">Templates</button>
+            <button id="open-cli-btn" class="btn btn-secondary">Import CLI / CIDRs</button>
+            <div class="dropdown">
+              <button id="export-menu-btn" class="btn btn-secondary">
+                Export
+                <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg>
+              </button>
+              <div id="export-menu" class="dropdown-menu hidden">
+                <button data-export="cli">Download VPP CLI Script (.cli)</button>
+                <button data-export="json">Download JSON Ruleset (.json)</button>
+                <button data-export="copy-cli">Copy All Rules as CLI</button>
+              </div>
+            </div>
+            <button id="open-add-btn" class="btn btn-primary">
+              <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
+              Add Rule
+            </button>
+          </div>
+        </div>
+
+        <div class="datapath-banner" id="rules-datapath-banner">
+          <div class="datapath-banner-flow">
+            <span class="dp-pill dp-pill-dirty">Dirty In</span>
+            <span id="banner-dirty-list" class="mono dp-banner-ifaces">—</span>
+            <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="5" y1="12" x2="19" y2="12"/><polyline points="12 5 19 12 12 19"/></svg>
+            <span class="dp-pill dp-pill-engine">Spillway</span>
+            <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="5" y1="12" x2="19" y2="12"/><polyline points="12 5 19 12 12 19"/></svg>
+            <span class="dp-pill dp-pill-clean">Clean Out</span>
+            <span id="banner-clean-list" class="mono dp-banner-ifaces">—</span>
+          </div>
+          <button type="button" id="jump-datapath-btn" class="btn btn-ghost btn-xs">Datapath &amp; Scrubbing &rarr;</button>
+        </div>
+
+        <div class="filter-toolbar">
+          <div class="search-box">
+            <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+              <circle cx="11" cy="11" r="7.5"/><line x1="20" y1="20" x2="16.4" y2="16.4"/>
+            </svg>
+            <input id="rule-search" type="search" placeholder="Filter by CIDR, @ipset, port, action, CLI, or rule #…">
+          </div>
+
+          <div class="filter-pills" id="filter-pills" role="group" aria-label="Rule filters">
+            <button class="filter-pill active" data-filter="all">All</button>
+            <button class="filter-pill" data-filter="drop">Drop</button>
+            <button class="filter-pill" data-filter="police">Police</button>
+            <button class="filter-pill" data-filter="redirect">Redirect</button>
+            <button class="filter-pill" data-filter="permit">Permit</button>
+            <button class="filter-pill" data-filter="shadow">Shadow</button>
+            <button class="filter-pill" data-filter="flowspec">FlowSpec</button>
+            <button class="filter-pill" data-filter="v4">IPv4</button>
+            <button class="filter-pill" data-filter="v6">IPv6</button>
+            <button class="filter-pill" data-filter="hit">Hit</button>
+          </div>
+
+          <div class="toolbar-right">
+            <button id="renumber-btn" class="btn btn-ghost btn-sm">Renumber 10&ndash;N</button>
+            <button id="bulk-delete-btn" class="btn btn-danger btn-sm hidden">Delete (<span id="selected-count">0</span>)</button>
+            <button id="flush-all-btn" class="btn btn-danger-ghost btn-sm">Flush All</button>
+          </div>
+        </div>
+
+        <div class="surface-panel table-panel">
+          <div class="table-wrap">
+            <table class="rules-table" id="rules-table">
+              <thead>
+                <tr>
+                  <th class="col-drag">
+                    <input type="checkbox" id="select-all-rules" title="Select all visible rules" aria-label="Select all visible rules">
+                  </th>
+                  <th class="col-order">Order</th>
+                  <th class="col-action">Action</th>
+                  <th class="col-prefix">Destination</th>
+                  <th class="col-prefix">Source</th>
+                  <th class="col-match">Protocol &amp; Match</th>
+                  <th class="col-stats num">Rate &amp; Counters</th>
+                  <th class="col-ops">Actions</th>
+                </tr>
+              </thead>
+              <tbody id="rules-tbody">
+                <tr><td colspan="8" class="empty-cell">Loading rules…</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+
+      <!-- TAB 2: DATAPATH, INTERFACES & ACTIVE SCRUBBING -->
+      <section id="tab-interfaces" class="tab-panel hidden">
+        <div class="page-head">
+          <div>
+            <h1>Datapath &amp; Active Scrubbing</h1>
+            <p class="page-desc">Configure Dirty (Ingress) vs Clean (Egress) ports, tunnel peeling (IPIP/GRE/VXLAN), and stateful/stateless active L4 challenges.</p>
+          </div>
+        </div>
+
+        <div class="surface-panel datapath-panel">
+          <div class="panel-bar">
+            <h2 class="panel-title">Live Scrubbing Traffic Flow</h2>
+            <span class="panel-meta">Click any interface box to locate its switch below</span>
+          </div>
+          <div id="datapath-diagram" class="datapath-canvas"></div>
+        </div>
+
+        <div class="surface-panel panel-padded mt-md">
+          <div class="section-head-row">
+            <div>
+              <h2 class="panel-title">Active Scrubbing Challenges &amp; Tunnel Peeling</h2>
+              <p class="setting-desc">Line-rate VPP C data-plane engines executed before forwarding clean traffic.</p>
+            </div>
+          </div>
+
+          <div id="scrub-counters-row" class="scrub-counters-grid mt-sm"></div>
+
+          <form id="scrub-config-form" class="mt-md">
+            <div class="form-grid-2">
+              <div class="setting-row">
+                <div>
+                  <div class="setting-title">Stateless TCP SYN Cookies</div>
+                  <div class="setting-desc">Challenge unverified SYNs with cryptographic SYN-ACK cookies and cache verified sources.</div>
+                </div>
+                <label class="switch"><input type="checkbox" id="sc-syn-cookie"><span class="slider"></span></label>
+              </div>
+              <div class="setting-row">
+                <div>
+                  <div class="setting-title">DNS TC=1 Truncated Challenge</div>
+                  <div class="setting-desc">Reply to UDP/53 queries with truncated <code>TC=1</code> forcing real resolvers to retry over TCP.</div>
+                </div>
+                <label class="switch"><input type="checkbox" id="sc-dns-tc"><span class="slider"></span></label>
+              </div>
+              <div class="setting-row">
+                <div>
+                  <div class="setting-title">UDP First-Packet Knock Verification</div>
+                  <div class="setting-desc">Drop first UDP packet from unverified sources; pass legitimate clients that retry within window.</div>
+                </div>
+                <label class="switch"><input type="checkbox" id="sc-udp-knock"><span class="slider"></span></label>
+              </div>
+              <div class="setting-row">
+                <div>
+                  <div class="setting-title">Tunnel Decapsulation (IPIP / GRE / VXLAN)</div>
+                  <div class="setting-desc">Peel outer encapsulation headers to classify inner IP/L4/payload traffic transparently.</div>
+                </div>
+                <label class="switch"><input type="checkbox" id="sc-tunnel-decap"><span class="slider"></span></label>
+              </div>
+            </div>
+
+            <div class="form-grid-3 mt-md">
+              <div class="field">
+                <label for="sc-syn-ipset">SYN Cookie Scope (Dst IP Set)</label>
+                <select id="sc-syn-ipset"><option value="">All destinations</option></select>
+              </div>
+              <div class="field">
+                <label for="sc-dns-ipset">DNS TC=1 Scope (Dst IP Set)</label>
+                <select id="sc-dns-ipset"><option value="">All destinations</option></select>
+              </div>
+              <div class="field">
+                <label for="sc-udp-ipset">UDP Knock Scope (Dst IP Set)</label>
+                <select id="sc-udp-ipset"><option value="">All destinations</option></select>
+              </div>
+            </div>
+
+            <div class="form-grid-3 mt-sm">
+              <div class="field">
+                <label for="sc-verified-ttl">Verified Source Cache TTL (sec)</label>
+                <input id="sc-verified-ttl" type="number" min="1" max="86400" value="300" class="mono">
+              </div>
+              <div class="field">
+                <label for="sc-knock-window">UDP Knock Retry Window (ms)</label>
+                <input id="sc-knock-window" type="number" min="100" max="60000" value="5000" class="mono">
+              </div>
+              <div class="field field-end">
+                <button type="submit" class="btn btn-primary">Apply Scrubbing Config</button>
+              </div>
+            </div>
+          </form>
+        </div>
+
+        <div class="surface-panel table-panel mt-md">
+          <div class="panel-bar">
+            <h2 class="panel-title">VPP Interface Roles &amp; Counters</h2>
+            <span class="panel-meta">Toggle <code>FastACL Scrub</code> to switch an interface between Dirty (Ingress) and Clean (Egress)</span>
+          </div>
+          <div class="table-wrap">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th>Idx</th>
+                  <th>Interface</th>
+                  <th>Role</th>
+                  <th>Mode &amp; Addressing</th>
+                  <th>State</th>
+                  <th class="num">RX Traffic</th>
+                  <th class="num">TX Traffic</th>
+                  <th class="num">FastACL Scrub</th>
+                </tr>
+              </thead>
+              <tbody id="interfaces-tbody">
+                <tr><td colspan="8" class="empty-cell">Loading interfaces…</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+
+      <!-- TAB 3: NAMED IP SETS & THREAT FEEDS -->
+      <section id="tab-ipsets" class="tab-panel hidden">
+        <div class="page-head">
+          <div>
+            <h1>Named IP Sets &amp; Threat Feeds</h1>
+            <p class="page-desc">Reference dynamic prefix sets (<code>@set-name</code>) in rules with O(distinct prefix lengths) matching, and auto-populate sets from threat feeds.</p>
+          </div>
+        </div>
+
+        <div class="surface-panel panel-padded">
+          <h2 class="panel-title">Create Named IP Set</h2>
+          <form id="ipset-create-form" class="form-grid-3 mt-sm">
+            <div class="field">
+              <label for="ipset-name">Set Name</label>
+              <input id="ipset-name" type="text" required placeholder="botnet-blocklist" class="mono">
+            </div>
+            <div class="field">
+              <label for="ipset-family">Address Family</label>
+              <select id="ipset-family">
+                <option value="4">IPv4</option>
+                <option value="6">IPv6</option>
+              </select>
+            </div>
+            <div class="field">
+              <label for="ipset-initial-entries">Initial CIDRs <span class="hint">(optional, space/comma)</span></label>
+              <div class="input-with-btn">
+                <input id="ipset-initial-entries" type="text" placeholder="203.0.113.0/24, 198.18.0.0/16" class="mono">
+                <button type="submit" class="btn btn-primary btn-sm">Create</button>
+              </div>
+            </div>
+          </form>
+        </div>
+
+        <div class="surface-panel table-panel mt-md">
+          <div class="panel-bar">
+            <h2 class="panel-title">Active IP Sets</h2>
+            <span class="panel-meta">Sets referenced by active rules are protected from accidental deletion</span>
+          </div>
+          <div class="table-wrap">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th>ID</th>
+                  <th>Name</th>
+                  <th>Family</th>
+                  <th>Entries</th>
+                  <th class="num">Actions</th>
+                </tr>
+              </thead>
+              <tbody id="ipsets-tbody">
+                <tr><td colspan="5" class="empty-cell">Loading IP sets…</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+
+        <div class="surface-panel panel-padded mt-md">
+          <h2 class="panel-title">Threat Feed Subscriptions</h2>
+          <p class="setting-desc">Supports Spamhaus DROP, FireHOL netsets, or plain CIDR lists over HTTP(S) or inline paste.</p>
+          <form id="feed-form" class="mt-sm">
+            <div class="form-grid-3">
+              <div class="field">
+                <label for="feed-name">Feed Name</label>
+                <input id="feed-name" type="text" required placeholder="spamhaus-drop" class="mono">
+              </div>
+              <div class="field">
+                <label for="feed-ipset-name">Target IP Set Name</label>
+                <input id="feed-ipset-name" type="text" required placeholder="spamhaus-v4" class="mono">
+              </div>
+              <div class="field">
+                <label for="feed-family">Family</label>
+                <select id="feed-family">
+                  <option value="4">IPv4</option>
+                  <option value="6">IPv6</option>
+                </select>
+              </div>
+            </div>
+            <div class="form-grid-2 mt-sm">
+              <div class="field">
+                <label for="feed-url">Feed URL <span class="hint">(optional if inline CIDRs given)</span></label>
+                <input id="feed-url" type="url" placeholder="https://www.spamhaus.org/drop/drop.txt" class="mono">
+              </div>
+              <div class="field">
+                <label for="feed-inline">Inline CIDRs <span class="hint">(air-gapped / custom list)</span></label>
+                <input id="feed-inline" type="text" placeholder="203.0.113.0/24; 198.51.100.42/32" class="mono">
+              </div>
+            </div>
+            <div class="mt-sm">
+              <button type="submit" class="btn btn-primary btn-sm">Save Feed Subscription</button>
+            </div>
+          </form>
+
+          <div class="table-wrap mt-md">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th>Feed</th>
+                  <th>Target IP Set</th>
+                  <th>Source</th>
+                  <th>Synced</th>
+                  <th>Status</th>
+                  <th class="num">Actions</th>
+                </tr>
+              </thead>
+              <tbody id="feeds-tbody">
+                <tr><td colspan="6" class="empty-cell">No feeds configured.</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+
+      <!-- TAB 4: PROTECTED VIPS, ANOMALY ENGINE & BGP FLOWSPEC / DIVERSION -->
+      <section id="tab-automation" class="tab-panel hidden">
+        <div class="page-head">
+          <div>
+            <h1>Protected VIPs, Autonomous Mitigation &amp; GoBGP</h1>
+            <p class="page-desc">Define per-VIP anomaly thresholds, trigger autonomous mitigation with 1-click withdrawal, manage live GoBGP neighbors &amp; diversion routes, and sync RFC 8955/8956 BGP FlowSpec directly into VPP.</p>
+          </div>
+          <div class="page-actions">
+            <button id="run-anomaly-btn" class="btn btn-primary">Evaluate VIP Thresholds Now</button>
+          </div>
+        </div>
+
+        <div class="surface-panel panel-padded">
+          <h2 class="panel-title">Add / Update Protected VIP Profile</h2>
+          <form id="vip-form" class="mt-sm">
+            <div class="form-grid-3">
+              <div class="field">
+                <label for="vip-name">VIP Name</label>
+                <input id="vip-name" type="text" required placeholder="edge-https-vip" class="mono">
+              </div>
+              <div class="field">
+                <label for="vip-cidr">Protected CIDR</label>
+                <input id="vip-cidr" type="text" required placeholder="198.51.100.10/32" class="mono">
+              </div>
+              <div class="field">
+                <label for="vip-desc">Description</label>
+                <input id="vip-desc" type="text" placeholder="Customer production ingress">
+              </div>
+            </div>
+            <div class="form-grid-3 mt-sm">
+              <div class="field">
+                <label for="vip-pps">PPS Threshold</label>
+                <input id="vip-pps" type="number" value="50000" class="mono">
+              </div>
+              <div class="field">
+                <label for="vip-bps">BPS Threshold (L1)</label>
+                <input id="vip-bps" type="number" value="100000000" class="mono">
+              </div>
+              <div class="field">
+                <label for="vip-drop-ratio">Drop Ratio Threshold (0..1)</label>
+                <input id="vip-drop-ratio" type="number" step="0.05" min="0" max="1" value="0.25" class="mono">
+              </div>
+            </div>
+            <div class="checkbox-row mt-sm">
+              <label class="inline-check"><input type="checkbox" id="vip-auto" checked> Auto-Mitigate</label>
+              <label class="inline-check"><input type="checkbox" id="vip-syn" checked> Enable SYN Cookie</label>
+              <label class="inline-check"><input type="checkbox" id="vip-dns"> Enable DNS TC=1</label>
+              <label class="inline-check"><input type="checkbox" id="vip-udp"> Enable UDP Knock</label>
+              <label class="inline-check"><input type="checkbox" id="vip-bgp"> Trigger BGP Divert</label>
+              <button type="submit" class="btn btn-primary btn-sm">Save VIP Profile</button>
+            </div>
+          </form>
+
+          <div class="table-wrap mt-md">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th>VIP</th>
+                  <th>CIDR</th>
+                  <th>Thresholds (PPS / BPS / Drop)</th>
+                  <th>Auto Actions</th>
+                  <th>Status</th>
+                  <th class="num">Actions</th>
+                </tr>
+              </thead>
+              <tbody id="vips-tbody">
+                <tr><td colspan="6" class="empty-cell">Loading VIPs…</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+
+        <div class="surface-panel table-panel mt-md">
+          <div class="panel-bar">
+            <h2 class="panel-title">DDoS Incident Timeline</h2>
+            <span class="panel-meta">Click Resolve &amp; Withdraw to tear down auto-installed rules and BGP announcements</span>
+          </div>
+          <div class="table-wrap">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th>ID</th>
+                  <th>VIP &amp; Trigger</th>
+                  <th>Status</th>
+                  <th>Peak Rate</th>
+                  <th>Mitigations Applied</th>
+                  <th class="num">Actions</th>
+                </tr>
+              </thead>
+              <tbody id="incidents-tbody">
+                <tr><td colspan="6" class="empty-cell">No incidents recorded.</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+
+        <div class="surface-panel panel-padded mt-md">
+          <div class="section-head-row">
+            <div>
+              <h2 class="panel-title">GoBGP Daemon Status</h2>
+              <p class="setting-desc" id="gobgp-status-sub">Connecting to GoBGP gRPC API…</p>
+            </div>
+            <div class="inline-actions">
+              <span id="gobgp-conn-badge" class="stamp stamp-neutral">Checking</span>
+              <button type="button" id="gobgp-refresh-btn" class="btn btn-secondary btn-xs">Refresh GoBGP</button>
+            </div>
+          </div>
+          <div class="kpi-strip mt-sm">
+            <div class="kpi-cell"><span class="kpi-label">Local ASN</span><strong class="kpi-value mono" id="gobgp-asn">—</strong></div>
+            <div class="kpi-cell"><span class="kpi-label">Router ID</span><strong class="kpi-value mono" id="gobgp-router-id">—</strong></div>
+            <div class="kpi-cell"><span class="kpi-label">Live Neighbors</span><strong class="kpi-value mono" id="gobgp-neighbors-count">0</strong></div>
+            <div class="kpi-cell"><span class="kpi-label">Unicast RIB</span><strong class="kpi-value mono" id="gobgp-unicast-count">0</strong></div>
+            <div class="kpi-cell"><span class="kpi-label">FlowSpec RIB</span><strong class="kpi-value mono" id="gobgp-flowspec-count">0</strong></div>
+          </div>
+        </div>
+
+        <div class="engine-grid mt-md">
+          <div class="surface-panel panel-padded">
+            <h2 class="panel-title">GoBGP Neighbors &amp; Live Diversion RIB</h2>
+            <form id="bgp-peer-form" class="mt-sm">
+              <div class="form-grid-2">
+                <div class="field">
+                  <label for="bgp-name">Peer Name</label>
+                  <input id="bgp-name" type="text" required placeholder="core-router-01" class="mono">
+                </div>
+                <div class="field">
+                  <label for="bgp-neighbor-ip">Neighbor IP</label>
+                  <input id="bgp-neighbor-ip" type="text" required placeholder="192.0.2.254" class="mono">
+                </div>
+              </div>
+              <div class="form-grid-3 mt-sm">
+                <div class="field"><label for="bgp-peer-asn">Peer ASN</label><input id="bgp-peer-asn" type="number" value="65000" class="mono"></div>
+                <div class="field"><label for="bgp-local-asn">Local ASN</label><input id="bgp-local-asn" type="number" value="65001" class="mono"></div>
+                <div class="field"><label for="bgp-multihop">eBGP Multihop TTL</label><input id="bgp-multihop" type="number" min="0" max="255" value="2" class="mono"></div>
+              </div>
+              <div class="form-grid-2 mt-sm">
+                <div class="field"><label for="bgp-nexthop">Default Next-Hop</label><input id="bgp-nexthop" type="text" value="192.0.2.1" class="mono"></div>
+                <div class="field"><label for="bgp-community">Default Community</label><input id="bgp-community" type="text" value="65001:666" class="mono"></div>
+              </div>
+              <div class="mt-sm"><button type="submit" class="btn btn-secondary btn-sm">Add / Sync GoBGP Neighbor</button></div>
+            </form>
+
+            <div class="table-wrap mt-md">
+              <table class="data-table">
+                <thead><tr><th>Neighbor</th><th>Session</th><th>State</th><th>Policy</th><th class="num"></th></tr></thead>
+                <tbody id="bgp-peers-tbody"><tr><td colspan="5" class="empty-cell">No GoBGP neighbors configured.</td></tr></tbody>
+              </table>
+            </div>
+
+            <div class="field mt-md">
+              <label for="bgp-divert-prefix">On-Demand Unicast Diversion</label>
+              <div class="form-grid-3">
+                <input id="bgp-divert-prefix" type="text" placeholder="198.51.100.10/32" class="mono">
+                <input id="bgp-divert-nexthop" type="text" value="192.0.2.1" placeholder="Next-Hop" class="mono">
+                <input id="bgp-divert-community" type="text" value="65001:666" placeholder="Community" class="mono">
+              </div>
+            </div>
+            <div class="field mt-sm">
+              <label>Announce Unicast Route To</label>
+              <div id="bgp-divert-peer-picker" class="peer-picker">
+                <label class="peer-pill"><input type="checkbox" value="all" checked> All GoBGP Peers</label>
+              </div>
+            </div>
+            <div class="inline-actions mt-sm">
+              <button type="button" id="bgp-announce-btn" class="btn btn-primary btn-sm">Announce to GoBGP</button>
+              <button type="button" id="bgp-withdraw-btn" class="btn btn-secondary btn-sm">Withdraw Prefix</button>
+            </div>
+
+            <div class="table-wrap mt-md">
+              <table class="data-table">
+                <thead><tr><th>Active Unicast RIB</th><th>Next-Hop &amp; Comm</th><th>Announced To</th><th class="num">Action</th></tr></thead>
+                <tbody id="gobgp-unicast-tbody"><tr><td colspan="4" class="empty-cell">No active unicast routes in GoBGP RIB.</td></tr></tbody>
+              </table>
+            </div>
+          </div>
+
+          <div class="surface-panel panel-padded">
+            <div class="section-head-row">
+              <div>
+                <h2 class="panel-title">GoBGP FlowSpec Rule Builder (RFC 8955 / 8956)</h2>
+                <p class="setting-desc">Build a FlowSpec filter, choose target GoBGP peers, and announce live—or pull received upstream FlowSpec routes into VPP.</p>
+              </div>
+              <button type="button" id="gobgp-flowspec-sync-btn" class="btn btn-secondary btn-xs">Sync RIB &rarr; VPP</button>
+            </div>
+
+            <div class="preset-row mt-sm">
+              <span class="hint">Quick presets:</span>
+              <button type="button" class="btn btn-secondary btn-xs" data-fs-preset="dns-amp">DNS Amp (UDP/53)</button>
+              <button type="button" class="btn btn-secondary btn-xs" data-fs-preset="ntp-amp">NTP Monlist (UDP/123)</button>
+              <button type="button" class="btn btn-secondary btn-xs" data-fs-preset="syn-flood">TCP SYN Flood</button>
+              <button type="button" class="btn btn-secondary btn-xs" data-fs-preset="cldap-amp">CLDAP (UDP/389)</button>
+              <button type="button" class="btn btn-secondary btn-xs" data-fs-preset="memcached">Memcached (11211)</button>
+            </div>
+
+            <form id="fs-builder-form" class="mt-sm">
+              <div class="form-grid-2">
+                <div class="field">
+                  <label for="fs-dst">Destination Prefix (IPv4 or IPv6)</label>
+                  <input id="fs-dst" type="text" placeholder="198.51.100.0/24 or 2001:db8::/48" class="mono">
+                </div>
+                <div class="field">
+                  <label for="fs-src">Source Prefix <span class="hint">(optional)</span></label>
+                  <input id="fs-src" type="text" placeholder="203.0.113.0/24" class="mono">
+                </div>
+              </div>
+
+              <div class="form-grid-3 mt-sm">
+                <div class="field">
+                  <label for="fs-proto">Protocol</label>
+                  <select id="fs-proto">
+                    <option value="">Any</option>
+                    <option value="17">UDP (17)</option>
+                    <option value="6">TCP (6)</option>
+                    <option value="1">ICMP (1)</option>
+                    <option value="58">ICMPv6 (58)</option>
+                    <option value="47">GRE (47)</option>
+                    <option value="132">SCTP (132)</option>
+                  </select>
+                </div>
+                <div class="field">
+                  <label for="fs-dport">Dst Port <span class="hint">(e.g. 53 or 8000-8080)</span></label>
+                  <input id="fs-dport" type="text" placeholder="any" class="mono">
+                </div>
+                <div class="field">
+                  <label for="fs-sport">Src Port <span class="hint">(e.g. 123)</span></label>
+                  <input id="fs-sport" type="text" placeholder="any" class="mono">
+                </div>
+              </div>
+
+              <div class="form-grid-3 mt-sm">
+                <div class="field">
+                  <label for="fs-pktlen">Packet Length <span class="hint">(e.g. 200-65535)</span></label>
+                  <input id="fs-pktlen" type="text" placeholder="any" class="mono">
+                </div>
+                <div class="field">
+                  <label for="fs-tcpflags">TCP Flags</label>
+                  <select id="fs-tcpflags">
+                    <option value="">Any</option>
+                    <option value="=S">SYN only (=S)</option>
+                    <option value="S">SYN set (S)</option>
+                    <option value="R">RST set (R)</option>
+                    <option value="A">ACK set (A)</option>
+                    <option value="SA">SYN+ACK (SA)</option>
+                    <option value="F">FIN set (F)</option>
+                  </select>
+                </div>
+                <div class="field">
+                  <label for="fs-dscp">Match DSCP <span class="hint">(0-63)</span></label>
+                  <input id="fs-dscp" type="number" min="0" max="63" placeholder="any" class="mono">
+                </div>
+              </div>
+
+              <div class="form-grid-3 mt-sm">
+                <div class="field">
+                  <label for="fs-action">Action</label>
+                  <select id="fs-action">
+                    <option value="drop">Discard (Drop)</option>
+                    <option value="police">Rate-Limit (Police)</option>
+                    <option value="mark">Mark DSCP</option>
+                  </select>
+                </div>
+                <div class="field hidden" id="fs-rate-wrap">
+                  <label for="fs-rate-mbps">Rate Limit (Mbps)</label>
+                  <input id="fs-rate-mbps" type="number" min="1" value="10" class="mono">
+                </div>
+                <div class="field hidden" id="fs-mark-wrap">
+                  <label for="fs-mark-dscp">Set DSCP (0-63)</label>
+                  <input id="fs-mark-dscp" type="number" min="0" max="63" value="46" class="mono">
+                </div>
+                <div class="field" id="fs-order-wrap">
+                  <label for="fs-order">Local VPP Order</label>
+                  <input id="fs-order" type="number" min="0" value="90" class="mono">
+                </div>
+                <div class="field" id="fs-ttl-wrap">
+                  <label for="fs-ttl">Local TTL (sec, 0=perm)</label>
+                  <input id="fs-ttl" type="number" min="0" value="600" class="mono">
+                </div>
+              </div>
+
+              <div class="field mt-sm">
+                <label>Announce FlowSpec Rule To</label>
+                <div id="fs-peer-picker" class="peer-picker">
+                  <label class="peer-pill"><input type="checkbox" value="all" checked> All GoBGP Peers</label>
+                </div>
+              </div>
+
+              <div class="checkbox-row mt-sm">
+                <label class="inline-check"><input type="checkbox" id="fs-install-local" checked> Also enforce locally in VPP FastACL</label>
+                <button type="submit" class="btn btn-primary btn-sm">Announce FlowSpec Rule</button>
+                <button type="button" id="fs-reset-btn" class="btn btn-secondary btn-sm">Clear</button>
+              </div>
+            </form>
+
+            <div class="table-wrap mt-md">
+              <table class="data-table">
+                <thead><tr><th>FlowSpec Route (NLRI)</th><th>Announced To</th><th>VPP Rule</th><th class="num">Action</th></tr></thead>
+                <tbody id="gobgp-flowspec-tbody"><tr><td colspan="4" class="empty-cell">No FlowSpec routes in GoBGP RIB.</td></tr></tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- TAB 5: PACKET PLAYGROUND & AUTO-SIGNATURE FINDER -->
+      <section id="tab-lab" class="tab-panel hidden">
+        <div class="page-head">
+          <div>
+            <h1>Packet Lab &amp; Auto-Signature Finder</h1>
+            <p class="page-desc">Dry-run synthetic or raw hex packets against your live ruleset with bit/byte match highlighting, or diff attack vs clean packet hex to synthesize 1-click Shadow Offset rules.</p>
+          </div>
+        </div>
+
+        <div class="engine-grid">
+          <!-- PACKET PLAYGROUND -->
+          <div class="surface-panel panel-padded">
+            <h2 class="panel-title">Interactive Packet Playground</h2>
+            <form id="pg-form" class="mt-sm">
+              <div class="form-grid-2">
+                <div class="field"><label for="pg-src-ip">Source IP</label><input id="pg-src-ip" type="text" value="203.0.113.40" class="mono"></div>
+                <div class="field"><label for="pg-dst-ip">Destination IP</label><input id="pg-dst-ip" type="text" value="198.51.100.10" class="mono"></div>
+              </div>
+              <div class="form-grid-3 mt-sm">
+                <div class="field"><label for="pg-proto">Proto #</label><input id="pg-proto" type="number" value="17" class="mono"></div>
+                <div class="field"><label for="pg-sport">Src Port</label><input id="pg-sport" type="number" value="12345" class="mono"></div>
+                <div class="field"><label for="pg-dport">Dst Port</label><input id="pg-dport" type="number" value="123" class="mono"></div>
+              </div>
+              <div class="form-grid-3 mt-sm">
+                <div class="field"><label for="pg-ttl">TTL</label><input id="pg-ttl" type="number" value="64" class="mono"></div>
+                <div class="field"><label for="pg-ipid">IP-ID</label><input id="pg-ipid" type="number" value="4660" class="mono"></div>
+                <div class="field"><label for="pg-dscp">DSCP</label><input id="pg-dscp" type="number" value="0" class="mono"></div>
+              </div>
+              <div class="form-grid-2 mt-sm">
+                <div class="field"><label for="pg-tcp-flags">TCP Flags (dec/hex)</label><input id="pg-tcp-flags" type="text" value="2" class="mono"></div>
+                <div class="field"><label for="pg-vlan">VLAN ID (optional)</label><input id="pg-vlan" type="number" placeholder="none" class="mono"></div>
+              </div>
+              <div class="form-grid-2 mt-sm">
+                <div class="field"><label for="pg-payload-hex">Payload Hex</label><input id="pg-payload-hex" type="text" value="1700032a00000000" class="mono"></div>
+                <div class="field"><label for="pg-payload-text">Or Payload Text</label><input id="pg-payload-text" type="text" placeholder="FLOODBOT" class="mono"></div>
+              </div>
+              <div class="field mt-sm">
+                <label for="pg-raw-hex">Or Paste Raw Ethernet / IP Packet Hex <span class="hint">(overrides fields above)</span></label>
+                <textarea id="pg-raw-hex" rows="2" class="mono" placeholder="45000024..."></textarea>
+              </div>
+              <div class="checkbox-row mt-sm">
+                <label class="inline-check"><input type="checkbox" id="pg-decap"> Peel IPIP/GRE/VXLAN tunnels</label>
+                <button type="submit" class="btn btn-primary btn-sm">Evaluate Against Live Ruleset</button>
+              </div>
+            </form>
+
+            <div id="pg-result" class="hidden mt-md">
+              <div class="section-head-row">
+                <span id="pg-verdict-badge" class="stamp stamp-neutral">—</span>
+                <span class="hint">Legend: L3 / L4 / Payload / <strong class="hx-hit-key">Matched Offset</strong></span>
+              </div>
+              <div id="pg-matched-cli" class="mono setting-desc mt-xs"></div>
+              <div id="pg-hex-view" class="hex-grid mono mt-sm"></div>
+              <div class="table-wrap mt-sm">
+                <table class="data-table">
+                  <thead><tr><th>Rank</th><th>Order</th><th>Result</th><th>Action</th><th>Reason</th></tr></thead>
+                  <tbody id="pg-trace-tbody"></tbody>
+                </table>
+              </div>
+            </div>
+          </div>
+
+          <!-- AUTO-SIGNATURE FINDER -->
+          <div class="surface-panel panel-padded">
+            <h2 class="panel-title">Auto-Signature Finder (Diff Attack vs Clean)</h2>
+            <p class="setting-desc">Paste 2+ attack payload hex samples (one per line) and optional clean samples to extract invariant distinguishing byte/bit offsets.</p>
+            <form id="autosig-form" class="mt-sm">
+              <div class="field">
+                <label for="as-attack">Attack Hex Samples <span class="hint">(one per line, min 2)</span></label>
+                <textarea id="as-attack" rows="4" class="mono">1700032a0001000041414141
+1700032a0002000042424242
+1700032a0003000043434343</textarea>
+              </div>
+              <div class="field mt-sm">
+                <label for="as-clean">Clean / Legitimate Hex Samples <span class="hint">(optional, prevents false positives)</span></label>
+                <textarea id="as-clean" rows="3" class="mono">230000000001000051525354
+230000000002000061626364</textarea>
+              </div>
+              <div class="form-grid-3 mt-sm">
+                <div class="field">
+                  <label for="as-base">Anchor</label>
+                  <select id="as-base">
+                    <option value="payload">Payload</option>
+                    <option value="l4">L4 Header</option>
+                    <option value="l3">L3 Header</option>
+                  </select>
+                </div>
+                <div class="field"><label for="as-proto">Proto #</label><input id="as-proto" type="number" value="17" class="mono"></div>
+                <div class="field"><label for="as-dport">Dst Port</label><input id="as-dport" type="number" value="123" class="mono"></div>
+              </div>
+              <div class="field mt-sm">
+                <label for="as-dst">Scope Destination CIDR (optional)</label>
+                <input id="as-dst" type="text" placeholder="198.51.100.0/24" class="mono">
+              </div>
+              <div class="mt-sm">
+                <button type="submit" class="btn btn-primary btn-sm">Synthesize Signature</button>
+              </div>
+            </form>
+
+            <div id="as-result" class="hidden mt-md">
+              <div id="as-summary" class="setting-title"></div>
+              <div id="as-heatmap" class="hex-grid mono mt-sm"></div>
+              <pre id="as-cli-preview" class="code-box mono mt-sm"></pre>
+              <div class="mt-sm">
+                <button type="button" id="as-install-shadow-btn" class="btn btn-primary btn-sm">Install as Shadow Rule (Dry-Run)</button>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- TAB 6: ENGINE, OFFLOAD, SNAPSHOTS, CLUSTER, RBAC & AUDIT -->
+      <section id="tab-engine" class="tab-panel hidden">
+        <div class="page-head">
+          <div>
+            <h1>Classifier, Cluster &amp; Administration</h1>
+            <p class="page-desc">Runtime toggles, TSS hash tuples, Prometheus metrics, NIC hardware offload (<code>rte_flow</code>), snapshots &amp; rollback, multi-node cluster sync, RBAC, and audit log.</p>
+          </div>
+          <div class="page-actions">
+            <button id="copy-metrics-btn" class="btn btn-secondary btn-sm">Copy Prometheus /metrics</button>
+            <button id="engine-clear-counters" class="btn btn-secondary btn-sm">Reset All Counters</button>
+          </div>
+        </div>
+
+        <div class="engine-grid">
+          <div class="surface-panel panel-padded">
+            <h2 class="panel-title">Runtime Controls</h2>
+            <div class="setting-list">
+              <div class="setting-row">
+                <div>
+                  <div class="setting-title">Per-Rule Statistics</div>
+                  <div class="setting-desc">Maintain hit packet/byte counters &amp; rates per rule (<code>fastacl_rule_stats_set</code>).</div>
+                </div>
+                <label class="switch"><input type="checkbox" id="toggle-rule-stats"><span class="slider"></span></label>
+              </div>
+              <div class="setting-row">
+                <div>
+                  <div class="setting-title">Linux psample Netlink</div>
+                  <div class="setting-desc">Emit sampled packets from rules with <code>sample 1:N</code> to kernel <code>psample</code>.</div>
+                </div>
+                <label class="switch"><input type="checkbox" id="toggle-psample"><span class="slider"></span></label>
+              </div>
+              <div class="setting-row">
+                <div>
+                  <div class="setting-title">Classifier Mode</div>
+                  <div class="setting-desc">Set at startup via <code>fastacl { tuple-merge on|off }</code>.</div>
+                </div>
+                <span id="engine-tm-status" class="stamp stamp-neutral">TupleMerge ON</span>
+              </div>
+              <div class="setting-row">
+                <div>
+                  <div class="setting-title">VPP Runtime</div>
+                  <div id="engine-vpp-version" class="setting-desc mono">—</div>
+                </div>
+                <span id="tuples-count-pill" class="stamp stamp-neutral mono">0 tuples</span>
+              </div>
+            </div>
+          </div>
+
+          <div class="surface-panel table-panel">
+            <div class="panel-bar">
+              <h2 class="panel-title">Active Hash Tuples</h2>
+              <span class="panel-meta">Output of <code>show fastacl tuples</code></span>
+            </div>
+            <div class="table-wrap">
+              <table class="data-table">
+                <thead>
+                  <tr>
+                    <th>ID</th><th>Flags</th><th>Dst</th><th>Src</th><th>Family</th><th>Key</th>
+                    <th class="num">Rules</th><th class="num">Chains</th><th class="num">Chained</th><th class="num">Deepest</th>
+                  </tr>
+                </thead>
+                <tbody id="tuples-tbody">
+                  <tr><td colspan="10" class="empty-cell">No active tuples</td></tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+
+        <!-- SNAPSHOTS & NIC HARDWARE OFFLOAD -->
+        <div class="engine-grid mt-md">
+          <div class="surface-panel panel-padded">
+            <h2 class="panel-title">Snapshots &amp; 1-Click Rollback</h2>
+            <form id="snap-create-form" class="form-grid-3 mt-sm">
+              <div class="field"><label for="snap-name">Checkpoint Name</label><input id="snap-name" type="text" placeholder="pre-incident-baseline" class="mono"></div>
+              <div class="field"><label for="snap-note">Note</label><input id="snap-note" type="text" placeholder="Before emergency mitigation"></div>
+              <div class="field field-end"><button type="submit" class="btn btn-primary btn-sm">Create Snapshot</button></div>
+            </form>
+            <div class="table-wrap mt-sm">
+              <table class="data-table">
+                <thead><tr><th>ID</th><th>Name</th><th>Rules</th><th>Created</th><th class="num">Actions</th></tr></thead>
+                <tbody id="snapshots-tbody"><tr><td colspan="5" class="empty-cell">Loading snapshots…</td></tr></tbody>
+              </table>
+            </div>
+          </div>
+
+          <div class="surface-panel panel-padded">
+            <h2 class="panel-title">NIC Hardware Offload (rte_flow / vnet_flow)</h2>
+            <p class="setting-desc">Promote eligible 5-tuple drop/redirect rules straight to DPDK NIC silicon.</p>
+            <div class="table-wrap mt-sm">
+              <table class="data-table">
+                <thead><tr><th>Rule</th><th>Status</th><th>Hardware Flow / Reason</th><th class="num">Action</th></tr></thead>
+                <tbody id="offload-tbody"><tr><td colspan="4" class="empty-cell">Loading offload state…</td></tr></tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+
+        <!-- CLUSTER FLEET & RBAC -->
+        <div class="engine-grid mt-md">
+          <div class="surface-panel panel-padded">
+            <div class="section-head-row">
+              <h2 class="panel-title">Multi-Node Cluster Fleet Sync</h2>
+              <button type="button" id="cluster-sync-btn" class="btn btn-primary btn-xs">Sync Fleet Now</button>
+            </div>
+            <form id="cluster-form" class="form-grid-2 mt-sm">
+              <div class="field"><label for="cn-name">Node Name</label><input id="cn-name" type="text" required placeholder="scrub-iad-02" class="mono"></div>
+              <div class="field"><label for="cn-url">Base URL</label><input id="cn-url" type="url" required placeholder="http://10.0.0.12:8080" class="mono"></div>
+              <div class="field"><label for="cn-token">Bearer API Token</label><input id="cn-token" type="password" placeholder="facl_..." class="mono"></div>
+              <div class="field">
+                <label for="cn-role">Node Role</label>
+                <div class="input-with-btn">
+                  <select id="cn-role"><option value="edge">Edge Scrubber</option><option value="core">Core Scrubber</option></select>
+                  <button type="submit" class="btn btn-secondary btn-sm">Add Node</button>
+                </div>
+              </div>
+            </form>
+            <div class="table-wrap mt-sm">
+              <table class="data-table">
+                <thead><tr><th>Node</th><th>URL</th><th>Last Sync</th><th class="num"></th></tr></thead>
+                <tbody id="cluster-tbody"><tr><td colspan="4" class="empty-cell">No peer nodes.</td></tr></tbody>
+              </table>
+            </div>
+          </div>
+
+          <div class="surface-panel panel-padded">
+            <h2 class="panel-title">RBAC Users &amp; Bearer API Tokens</h2>
+            <form id="user-form" class="form-grid-3 mt-sm">
+              <div class="field"><label for="u-name">Username</label><input id="u-name" type="text" required placeholder="noc-op" class="mono"></div>
+              <div class="field"><label for="u-pass">Password</label><input id="u-pass" type="password" required placeholder="Password"></div>
+              <div class="field">
+                <label for="u-role">Role</label>
+                <div class="input-with-btn">
+                  <select id="u-role"><option value="operator">Operator</option><option value="viewer">Viewer</option><option value="admin">Admin</option></select>
+                  <button type="submit" class="btn btn-secondary btn-sm">Save</button>
+                </div>
+              </div>
+            </form>
+            <div class="table-wrap mt-sm">
+              <table class="data-table">
+                <thead><tr><th>User</th><th>Role</th><th class="num"></th></tr></thead>
+                <tbody id="users-tbody"><tr><td colspan="3" class="empty-cell">Admin access required.</td></tr></tbody>
+              </table>
+            </div>
+
+            <form id="token-form" class="form-grid-2 mt-md">
+              <div class="field"><label for="tok-name">API Token Label</label><input id="tok-name" type="text" required placeholder="prometheus-scraper" class="mono"></div>
+              <div class="field">
+                <label for="tok-role">Token Role</label>
+                <div class="input-with-btn">
+                  <select id="tok-role"><option value="viewer">Viewer</option><option value="operator">Operator</option><option value="admin">Admin</option></select>
+                  <button type="submit" class="btn btn-secondary btn-sm">Issue</button>
+                </div>
+              </div>
+            </form>
+            <pre id="tok-created-box" class="code-box mono hidden mt-xs"></pre>
+            <div class="table-wrap mt-sm">
+              <table class="data-table">
+                <thead><tr><th>Token</th><th>Role</th><th class="num"></th></tr></thead>
+                <tbody id="tokens-tbody"><tr><td colspan="3" class="empty-cell">No tokens.</td></tr></tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+
+        <!-- AUDIT LOG -->
+        <div class="surface-panel table-panel mt-md">
+          <div class="panel-bar">
+            <h2 class="panel-title">Operator Audit Log</h2>
+            <span class="panel-meta">Immutable SQLite record of policy, scrubbing, and admin actions</span>
+          </div>
+          <div class="table-wrap">
+            <table class="data-table">
+              <thead><tr><th>Timestamp</th><th>Actor</th><th>Action</th><th>Target</th></tr></thead>
+              <tbody id="audit-tbody"><tr><td colspan="4" class="empty-cell">Loading audit log…</td></tr></tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+    </div>
+  </div>
+
+  <!-- RIGHT SLIDE-OVER RULE COMPOSER DRAWER -->
+  <div id="studio-modal" class="drawer-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="studio-title">
+    <div class="drawer-panel">
+      <div class="drawer-header">
+        <div>
+          <h2 id="studio-title">Add FlowSpec Rule</h2>
+          <p id="studio-subtitle" class="drawer-sub">Configure match criteria, policing, shadow mode, IP sets, or batch-import CLI / CIDRs.</p>
+        </div>
+        <button id="studio-close" class="btn btn-ghost btn-icon" aria-label="Close drawer">
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+        </button>
+      </div>
+
+      <div class="drawer-tabs" id="studio-tabs" role="tablist">
+        <button class="drawer-tab active" data-mode="visual" role="tab">Visual Builder</button>
+        <button class="drawer-tab" data-mode="templates" role="tab">Templates</button>
+        <button class="drawer-tab" data-mode="cli" role="tab">CLI Script</button>
+        <button class="drawer-tab" data-mode="cidrs" role="tab">Bulk CIDRs</button>
+      </div>
+
+      <div class="drawer-body">
+        <!-- MODE 1: VISUAL BUILDER -->
+        <form id="visual-form" class="studio-pane">
+          <input type="hidden" id="edit-rule-index" value="">
+
+          <div class="composer-section">
+            <div class="builder-top-grid">
+              <div class="field">
+                <label for="f-order">Order <span class="hint">(lower wins)</span></label>
+                <div class="input-with-btn">
+                  <input id="f-order" type="number" min="0" max="4294967295" value="100" required class="mono">
+                  <button type="button" id="f-order-auto" class="btn btn-secondary btn-sm">Next</button>
+                </div>
+              </div>
+
+              <div class="field">
+                <label>Address Family</label>
+                <div class="segmented" id="f-ipver-group">
+                  <button type="button" class="seg-btn active" data-ipver="4">IPv4</button>
+                  <button type="button" class="seg-btn" data-ipver="6">IPv6</button>
+                </div>
+              </div>
+
+              <div class="field">
+                <label>Action</label>
+                <div class="segmented" id="f-action-group">
+                  <button type="button" class="seg-btn seg-drop active" data-action="drop">DROP</button>
+                  <button type="button" class="seg-btn" data-action="police">POLICE</button>
+                  <button type="button" class="seg-btn" data-action="redirect">REDIR</button>
+                  <button type="button" class="seg-btn seg-permit" data-action="permit">PERMIT</button>
+                </div>
+              </div>
+            </div>
+
+            <div class="form-grid-2 mt-sm">
+              <label class="inline-check"><input type="checkbox" id="f-shadow"> Shadow Mode (Dry-Run — count hits, forward packet)</label>
+              <div class="field">
+                <label for="f-ttl-sec">Auto-Expire TTL (sec, 0 = permanent)</label>
+                <input id="f-ttl-sec" type="number" min="0" value="0" class="mono">
+              </div>
+            </div>
+
+            <div id="f-police-fields" class="hidden mt-sm">
+              <div class="form-grid-3">
+                <div class="field"><label for="f-rate-pps">Rate PPS</label><input id="f-rate-pps" type="number" min="0" value="0" class="mono"></div>
+                <div class="field"><label for="f-burst-pkts">Burst Pkts</label><input id="f-burst-pkts" type="number" min="0" value="0" class="mono"></div>
+                <div class="field"><label for="f-per-src-pps">Per-Src PPS</label><input id="f-per-src-pps" type="number" min="0" value="0" class="mono"></div>
+              </div>
+              <div class="form-grid-3 mt-sm">
+                <div class="field"><label for="f-rate-bps">Rate BPS</label><input id="f-rate-bps" type="number" min="0" value="0" class="mono"></div>
+                <div class="field"><label for="f-burst-bytes">Burst Bytes</label><input id="f-burst-bytes" type="number" min="0" value="0" class="mono"></div>
+                <div class="field"><label for="f-per-src-burst">Per-Src Burst</label><input id="f-per-src-burst" type="number" min="0" value="0" class="mono"></div>
+              </div>
+            </div>
+
+            <div id="f-redirect-fields" class="hidden mt-sm">
+              <div class="form-grid-2">
+                <div class="field">
+                  <label for="f-set-dscp">Remark DSCP (0&ndash;63, blank = keep)</label>
+                  <input id="f-set-dscp" type="number" min="0" max="63" placeholder="e.g. 46 (EF) or 8 (CS1)" class="mono">
+                </div>
+                <div class="field">
+                  <label for="f-redirect-if">Redirect Interface (optional)</label>
+                  <select id="f-redirect-if"><option value="">Keep normal forwarding</option></select>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div class="composer-section">
+            <h3 class="section-label">Network Prefixes &amp; Named IP Sets</h3>
+            <div class="form-grid-2">
+              <div class="field">
+                <label for="f-dst">Destination CIDR <label class="neg-pill"><input type="checkbox" class="neg-check" data-neg="dst"> !not</label></label>
+                <input id="f-dst" type="text" placeholder="Any (e.g. 198.51.100.0/24)" class="mono">
+              </div>
+              <div class="field">
+                <label for="f-src">Source CIDR <label class="neg-pill"><input type="checkbox" class="neg-check" data-neg="src"> !not</label></label>
+                <input id="f-src" type="text" placeholder="Any (e.g. 203.0.113.0/24)" class="mono">
+              </div>
+            </div>
+            <div class="form-grid-2 mt-sm">
+              <div class="field">
+                <label for="f-dst-ipset">Destination IP Set <label class="neg-pill"><input type="checkbox" class="neg-check" data-neg="dst_ipset"> !not</label></label>
+                <select id="f-dst-ipset"><option value="">None</option></select>
+              </div>
+              <div class="field">
+                <label for="f-src-ipset">Source IP Set <label class="neg-pill"><input type="checkbox" class="neg-check" data-neg="src_ipset"> !not</label></label>
+                <select id="f-src-ipset"><option value="">None</option></select>
+              </div>
+            </div>
+          </div>
+
+          <div class="composer-section">
+            <h3 class="section-label">Protocol &amp; L4 Ports</h3>
+            <div class="form-grid-2">
+              <div class="field">
+                <label for="f-proto-preset">IP Protocol <label class="neg-pill"><input type="checkbox" class="neg-check" data-neg="proto"> !not</label></label>
+                <select id="f-proto-preset">
+                  <option value="">Any protocol</option>
+                  <option value="6">TCP (6)</option>
+                  <option value="17">UDP (17)</option>
+                  <option value="1">ICMP (1)</option>
+                  <option value="58">ICMPv6 (58)</option>
+                  <option value="47">GRE (47)</option>
+                  <option value="50">ESP (50)</option>
+                  <option value="132">SCTP (132)</option>
+                  <option value="custom">Custom protocol #…</option>
+                </select>
+              </div>
+              <div class="field">
+                <label for="f-proto">Protocol Number (0&ndash;255)</label>
+                <input id="f-proto" type="number" min="0" max="255" placeholder="Any" class="mono">
+              </div>
+            </div>
+            <div class="form-grid-3 mt-sm">
+              <div class="field">
+                <label for="f-dst-port">Dst Port <label class="neg-pill"><input type="checkbox" class="neg-check" data-neg="dst_port"> !not</label></label>
+                <input id="f-dst-port" type="text" placeholder="443 or 8000-8080" class="mono">
+              </div>
+              <div class="field">
+                <label for="f-src-port">Src Port <label class="neg-pill"><input type="checkbox" class="neg-check" data-neg="src_port"> !not</label></label>
+                <input id="f-src-port" type="text" placeholder="53 or 1024-65535" class="mono">
+              </div>
+              <div class="field">
+                <label for="f-either-port">Either Port <label class="neg-pill"><input type="checkbox" class="neg-check" data-neg="either_port"> !not</label></label>
+                <input id="f-either-port" type="text" placeholder="11211" class="mono">
+              </div>
+            </div>
+            <div class="form-grid-2 mt-sm">
+              <div class="field"><label for="f-icmp-type">ICMP Type (0&ndash;255)</label><input id="f-icmp-type" type="number" min="0" max="255" placeholder="e.g. 8" class="mono"></div>
+              <div class="field"><label for="f-icmp-code">ICMP Code (0&ndash;255)</label><input id="f-icmp-code" type="number" min="0" max="255" placeholder="e.g. 0" class="mono"></div>
+            </div>
+          </div>
+
+          <div class="composer-section">
+            <div class="section-head-row">
+              <h3 class="section-label">TCP Flags Bitmask</h3>
+              <div class="preset-row" id="tcp-presets">
+                <button type="button" class="chip-btn" data-val="2" data-mask="18">SYN</button>
+                <button type="button" class="chip-btn" data-val="18" data-mask="18">SYN+ACK</button>
+                <button type="button" class="chip-btn" data-val="4" data-mask="4">RST</button>
+                <button type="button" class="chip-btn" data-val="16" data-mask="16">ACK</button>
+                <button type="button" class="chip-btn" data-val="0" data-mask="63">NULL</button>
+                <button type="button" class="chip-btn" data-val="41" data-mask="41">XMAS</button>
+                <button type="button" class="chip-btn chip-clear" data-val="" data-mask="">Clear</button>
+              </div>
+            </div>
+            <div class="bitmask-row bitmask-8" id="tcp-flags-matrix"></div>
+            <div class="form-grid-2 mt-sm">
+              <div class="field"><label for="f-tcp-val">Value (hex/dec)</label><input id="f-tcp-val" type="text" placeholder="0x02" class="mono"></div>
+              <div class="field"><label for="f-tcp-mask">Mask (hex/dec)</label><input id="f-tcp-mask" type="text" placeholder="0x12" class="mono"></div>
+            </div>
+          </div>
+
+          <div class="composer-section">
+            <div class="section-head-row">
+              <h3 class="section-label">Header Fingerprints (Length, DSCP, TTL, IP-ID, VLAN &amp; Frags)</h3>
+              <div class="preset-row" id="frag-presets">
+                <button type="button" class="chip-btn" data-val="2" data-mask="2">Any Frag</button>
+                <button type="button" class="chip-btn" data-val="2" data-mask="6">Non-First</button>
+                <button type="button" class="chip-btn" data-val="6" data-mask="6">First</button>
+                <button type="button" class="chip-btn" data-val="1" data-mask="1">DF</button>
+                <button type="button" class="chip-btn chip-clear" data-val="" data-mask="">Clear</button>
+              </div>
+            </div>
+            <div class="form-grid-3">
+              <div class="field"><label for="f-pkt-len">Pkt Length (N-M)</label><input id="f-pkt-len" type="text" placeholder="512-65535" class="mono"></div>
+              <div class="field"><label for="f-dscp">DSCP (0&ndash;63)</label><input id="f-dscp" type="number" min="0" max="63" placeholder="Any" class="mono"></div>
+              <div class="field"><label for="f-ttl">TTL / HopLimit</label><input id="f-ttl" type="text" placeholder="1-16" class="mono"></div>
+            </div>
+            <div class="form-grid-2 mt-sm">
+              <div class="field"><label for="f-ip-id">IPv4 IP-ID (N-M)</label><input id="f-ip-id" type="text" placeholder="0-65535" class="mono"></div>
+              <div class="field"><label for="f-vlan">802.1Q VLAN ID</label><input id="f-vlan" type="number" min="0" max="4095" placeholder="Any" class="mono"></div>
+            </div>
+            <div class="bitmask-row bitmask-4 mt-sm" id="frag-flags-matrix"></div>
+            <div class="form-grid-2 mt-sm">
+              <div class="field"><label for="f-frag-val">Fragment Flags</label><input id="f-frag-val" type="text" placeholder="0x2" class="mono"></div>
+              <div class="field"><label for="f-frag-mask">Fragment Mask</label><input id="f-frag-mask" type="text" placeholder="0x6" class="mono"></div>
+            </div>
+          </div>
+
+          <div class="composer-section">
+            <div class="section-head-row">
+              <h3 class="section-label">Byte &amp; Bit Offsets + Payload Substring</h3>
+              <button type="button" id="add-offset-btn" class="btn btn-secondary btn-xs">+ Add Offset</button>
+            </div>
+            <div class="preset-row" id="offset-presets">
+              <button type="button" class="chip-btn" data-off-preset="ntp">NTP Monlist (4B)</button>
+              <button type="button" class="chip-btn" data-off-preset="dns-qr">DNS QR=1 (1b)</button>
+              <button type="button" class="chip-btn" data-off-preset="memcached">Memcached (8B)</button>
+              <button type="button" class="chip-btn" data-off-preset="v6-fl">IPv6 Flow Label (20b)</button>
+            </div>
+            <div id="offset-terms-list" class="offset-terms-list"></div>
+            <div class="form-grid-2 mt-sm">
+              <div class="field">
+                <label for="f-substr">Payload Substring (up to 32B) <label class="neg-pill"><input type="checkbox" class="neg-check" data-neg="substr"> !not</label></label>
+                <input id="f-substr" type="text" maxlength="32" placeholder="e.g. FLOODBOT" class="mono">
+              </div>
+              <div class="field">
+                <label for="f-substr-depth">Scan Depth (bytes, default 256)</label>
+                <input id="f-substr-depth" type="number" min="0" max="2048" placeholder="256" class="mono">
+              </div>
+            </div>
+          </div>
+
+          <div class="composer-section">
+            <h3 class="section-label">Linux psample Sampling (Optional)</h3>
+            <div class="form-grid-2">
+              <div class="field"><label for="f-sample-ratio">Sample Ratio (1 : N, 0 = off)</label><input id="f-sample-ratio" type="number" min="0" max="4294967295" value="0" class="mono"></div>
+              <div class="field"><label for="f-sample-group">Sample Group ID</label><input id="f-sample-group" type="number" min="0" max="4294967295" value="0" class="mono"></div>
+            </div>
+          </div>
+
+          <div class="cli-preview-box">
+            <div class="cli-preview-head">
+              <span>Equivalent VPP CLI</span>
+              <button type="button" id="copy-preview-cli" class="btn btn-ghost btn-xs">Copy</button>
+            </div>
+            <pre id="visual-cli-preview" class="mono"></pre>
+          </div>
+
+          <div id="visual-error" class="alert alert-error hidden" role="alert"></div>
+
+          <div class="drawer-footer">
+            <button type="button" id="visual-reset" class="btn btn-ghost">Reset</button>
+            <div class="footer-right">
+              <button type="button" class="btn btn-secondary modal-cancel">Cancel</button>
+              <button type="submit" id="visual-submit" class="btn btn-primary">Install Rule</button>
+            </div>
+          </div>
+        </form>
+
+        <!-- MODE 2: TEMPLATES -->
+        <div id="pane-templates" class="studio-pane hidden">
+          <div class="template-filter-row" id="template-categories"></div>
+          <div id="templates-grid" class="templates-list"></div>
+        </div>
+
+        <!-- MODE 3: CLI SCRIPT IMPORT -->
+        <div id="pane-cli" class="studio-pane hidden">
+          <p class="drawer-note">Paste one or more <code>fastacl rule add order ...</code> commands (<code>#</code> comments ignored). Supports all v2 keywords (<code>not</code>, <code>src-set</code>, <code>action police</code>, <code>shadow</code>, <code>ttl-sec</code>).</p>
+          <div class="field mt-sm">
+            <label for="cli-script-input">VPP CLI Rules</label>
+            <textarea id="cli-script-input" rows="9" class="mono" placeholder="fastacl rule add order 10 src 203.0.113.0/24 dst 198.51.100.0/24 action permit"></textarea>
+          </div>
+          <div class="inline-actions mt-sm">
+            <button type="button" id="cli-preview-btn" class="btn btn-secondary btn-sm">Validate &amp; Preview</button>
+            <label class="btn btn-ghost btn-sm file-btn">
+              Load .cli / .json File
+              <input type="file" id="import-file-input" accept=".cli,.txt,.json" hidden>
+            </label>
+          </div>
+          <div id="cli-preview-output" class="preview-panel hidden"></div>
+          <div id="cli-error" class="alert alert-error hidden" role="alert"></div>
+          <div class="drawer-footer">
+            <span></span>
+            <div class="footer-right">
+              <button type="button" class="btn btn-secondary modal-cancel">Cancel</button>
+              <button type="button" id="cli-apply-btn" class="btn btn-primary">Install CLI Batch</button>
+            </div>
+          </div>
+        </div>
+
+        <!-- MODE 4: BULK CIDR LIST -->
+        <div id="pane-cidrs" class="studio-pane hidden">
+          <p class="drawer-note">Expand a list of IPv4 or IPv6 hosts/CIDRs into FlowSpec rules with shared action, direction, protocol, and port criteria.</p>
+          <div class="form-grid-2 mt-sm">
+            <div class="field">
+              <label for="cidr-dir">Match Direction</label>
+              <select id="cidr-dir">
+                <option value="src">Source Prefix (src)</option>
+                <option value="dst">Destination Prefix (dst)</option>
+              </select>
+            </div>
+            <div class="field">
+              <label for="cidr-action">Action</label>
+              <select id="cidr-action">
+                <option value="drop">DROP</option>
+                <option value="permit">PERMIT</option>
+              </select>
+            </div>
+          </div>
+          <div class="form-grid-2 mt-sm">
+            <div class="field"><label for="cidr-order-start">Starting Order</label><input id="cidr-order-start" type="number" min="0" value="200" class="mono"></div>
+            <div class="field"><label for="cidr-order-step">Order Step</label><input id="cidr-order-step" type="number" min="0" value="0" class="mono"></div>
+          </div>
+          <div class="form-grid-3 mt-sm">
+            <div class="field"><label for="cidr-proto">Proto #</label><input id="cidr-proto" type="number" min="0" max="255" placeholder="Any" class="mono"></div>
+            <div class="field"><label for="cidr-dport">Dst Port</label><input id="cidr-dport" type="text" placeholder="443" class="mono"></div>
+            <div class="field"><label for="cidr-sample">Sample 1:N</label><input id="cidr-sample" type="number" min="0" value="0" class="mono"></div>
+          </div>
+          <div class="field mt-sm">
+            <label for="cidr-list-input">IP / CIDR List</label>
+            <textarea id="cidr-list-input" rows="7" class="mono" placeholder="192.0.2.10/32&#10;198.51.100.0/24&#10;2001:db8:bad::/48"></textarea>
+          </div>
+          <div class="inline-actions mt-sm"><button type="button" id="cidr-preview-btn" class="btn btn-secondary btn-sm">Preview Rules</button></div>
+          <div id="cidr-preview-output" class="preview-panel hidden"></div>
+          <div id="cidr-error" class="alert alert-error hidden" role="alert"></div>
+          <div class="drawer-footer">
+            <span></span>
+            <div class="footer-right">
+              <button type="button" class="btn btn-secondary modal-cancel">Cancel</button>
+              <button type="button" id="cidr-apply-btn" class="btn btn-primary">Install CIDR Batch</button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- CONFIRMATION DIALOG -->
+  <div id="confirm-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="confirm-title">
+    <div class="confirm-dialog">
+      <div class="confirm-header">
+        <h3 id="confirm-title">Confirm Action</h3>
+        <button id="confirm-close" class="btn btn-ghost btn-icon" aria-label="Close">
+          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+        </button>
+      </div>
+      <p id="confirm-message" class="confirm-body"></p>
+      <div class="confirm-footer">
+        <button type="button" id="confirm-cancel" class="btn btn-secondary">Cancel</button>
+        <button type="button" id="confirm-ok" class="btn btn-danger">Confirm</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- TOASTS -->
+  <div id="toast-container" class="toast-container" aria-live="polite"></div>
+
+  <script type="module" src="/static/js/app.js"></script>
+</body>
+</html>

@@ -1,0 +1,18 @@
+Spillway
+========
+
+This project (Spillway) is a derivative work based on FastACL — Community Edition
+(https://github.com/FastNetMon/FastACL-Community), licensed under the
+Apache License, Version 2.0.
+
+Original work:
+  FastACL — Community Edition
+  Copyright (c) 2026 FastNetMon (fastnetmon.com)
+  Licensed under the Apache License, Version 2.0 (see LICENSE).
+
+Spillway is an independent project and is not affiliated with, sponsored by,
+or endorsed by FastNetMon.
+
+Modifications to original FastACL files are noted in the headers of the
+respective modified files in accordance with Section 4(b) of the Apache
+License, Version 2.0.

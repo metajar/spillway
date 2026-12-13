@@ -1,0 +1,41 @@
+# SPDX-License-Identifier: Apache-2.0
+# All-in-one Spillway DDoS Scrubber stack (VPP + GoBGP + Web UI).
+#
+# Quick start (demo / lab mode with live GoBGP):
+#   FASTACL_UI_BACKEND=mock docker compose up --build
+#
+# Production VPP mode (requires privileged / NET_ADMIN for NICs):
+#   docker compose up --build
+
+services:
+  spillway:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      args:
+        VPP_REPO: "2510"
+        GOBGP_VERSION: "4.12.0"
+    container_name: spillway
+    restart: unless-stopped
+    ports:
+      - "8080:8080"    # Web UI & REST API / Prometheus /metrics
+      - "179:179"      # GoBGP TCP/179 peering (unicast + RFC 8955/8956 FlowSpec)
+    environment:
+      FASTACL_UI_BACKEND: "${FASTACL_UI_BACKEND:-vpp}"
+      FASTACL_UI_USER: "${FASTACL_UI_USER:-admin}"
+      FASTACL_UI_PASS: "${FASTACL_UI_PASS:-fastacl}"
+      FASTACL_UI_DB: "/var/lib/fastacl/fastacl.db"
+      FASTACL_UI_AUTO_RESTORE: "true"
+      FASTACL_GOBGP_MODE: "live"
+      FASTACL_GOBGP_ASN: "${FASTACL_GOBGP_ASN:-65001}"
+      FASTACL_GOBGP_ROUTER_ID: "${FASTACL_GOBGP_ROUTER_ID:-192.0.2.1}"
+      FASTACL_GOBGP_LISTEN_PORT: "${FASTACL_GOBGP_LISTEN_PORT:-179}"
+    volumes:
+      - fastacl_data:/var/lib/fastacl
+    cap_add:
+      - NET_ADMIN
+      - SYS_NICE
+      - IPC_LOCK
+
+volumes:
+  fastacl_data:

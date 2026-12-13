@@ -1,0 +1,11 @@
+/build/
+*.o
+*.so
+__pycache__/
+*.pyc
+.pytest_cache/
+.impeccable/config.local.json
+.impeccable/questions/
+*.db
+*.db-wal
+*.db-shm

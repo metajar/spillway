@@ -1,0 +1,284 @@
+/* SPDX-License-Identifier: Apache-2.0
+ * Copyright (c) 2026 FastNetMon (fastnetmon.com)
+ * Modified for Spillway: added byte/bit offsets, IP sets, negation, TTL/IP-ID/VLAN/substring,
+ * police/redirect/shadow actions, rule TTL, and active scrubbing (SYN cookie / DNS TC / UDP knock).
+ */
+option version = "2.0.0";
+
+import "vnet/interface_types.api";
+import "vnet/ip/ip_types.api";
+
+enum fastacl_action_type : u8 {
+  FASTACL_ACTION_DROP       = 0,
+  FASTACL_ACTION_POLICE     = 1,
+  FASTACL_ACTION_REDIRECT   = 2,
+  FASTACL_ACTION_PERMIT     = 3,
+};
+
+enum fastacl_offset_base : u8 {
+  FASTACL_OFFSET_L3      = 0,
+  FASTACL_OFFSET_L4      = 1,
+  FASTACL_OFFSET_PAYLOAD = 2,
+};
+
+typedef fastacl_offset_term {
+  vl_api_fastacl_offset_base_t base;
+  u8 bit_offset;
+  u8 bit_len;
+  u16 byte_offset;
+  u64 value;
+  u64 mask;
+};
+
+typedef fastacl_match {
+  u32 flags;
+  u32 negate_flags;
+  vl_api_address_t dst_addr;
+  vl_api_address_t src_addr;
+  u8 dst_prefix_len;
+  u8 src_prefix_len;
+  u8 proto;
+  u16 dst_port_min;
+  u16 dst_port_max;
+  u16 src_port_min;
+  u16 src_port_max;
+  u16 either_port_min;
+  u16 either_port_max;
+  u8 icmp_type;
+  u8 icmp_code;
+  u8 tcp_flags_value;
+  u8 tcp_flags_mask;
+  u16 pkt_len_min;
+  u16 pkt_len_max;
+  u8 dscp;
+  u8 fragment_flags;
+  u8 fragment_mask;
+  u8 n_offset_terms;
+  vl_api_fastacl_offset_term_t offset_terms[4];
+  u32 dst_ipset_id;
+  u32 src_ipset_id;
+  u8 ttl_min;
+  u8 ttl_max;
+  u16 ip_id_min;
+  u16 ip_id_max;
+  u16 vlan_id;
+  u8 substr_len;
+  u16 substr_max_depth;
+  u8 substr[32];
+};
+
+typedef fastacl_action {
+  vl_api_fastacl_action_type_t type;
+  u8 shadow;
+  u8 set_dscp_valid;
+  u8 set_dscp;
+  u32 sample_ratio;
+  u32 sample_group;
+  u64 rate_pps;
+  u64 rate_bps;
+  u32 burst_packets;
+  u32 burst_bytes;
+  u32 per_src_pps;
+  u32 per_src_burst;
+  u32 redirect_sw_if_index;
+  u32 ttl_sec;
+};
+
+autoendian autoreply define fastacl_rule_add {
+  u32 client_index;
+  u32 context;
+  u32 order;
+  vl_api_fastacl_match_t match;
+  vl_api_fastacl_action_t action;
+};
+
+typedef fastacl_rule_entry {
+  u32 order;
+  vl_api_fastacl_match_t match;
+  vl_api_fastacl_action_t action;
+};
+
+autoendian define fastacl_rule_add_batch {
+  u32 client_index;
+  u32 context;
+  u32 count;
+  vl_api_fastacl_rule_entry_t rules[count];
+};
+
+autoendian define fastacl_rule_add_batch_reply {
+  u32 context;
+  i32 retval;
+  u32 n_added;
+};
+
+autoendian autoreply define fastacl_rule_del {
+  u32 client_index;
+  u32 context;
+  u32 rule_index;
+};
+
+autoendian define fastacl_rule_dump {
+  u32 client_index;
+  u32 context;
+};
+
+autoendian define fastacl_rule_details {
+  u32 context;
+  u32 rule_index;
+  u32 order;
+  vl_api_fastacl_match_t match;
+  vl_api_fastacl_action_t action;
+  u64 packet_count;
+  u64 byte_count;
+  f64 pps;
+  f64 l3_bps;
+  f64 l1_bps;
+  u64 sample_count;
+  u64 sample_missed;
+  u64 generation;
+  u32 remaining_ttl_sec;
+};
+
+autoendian autoreply define fastacl_counters_clear {
+  u32 client_index;
+  u32 context;
+};
+
+autoendian define fastacl_counters_get {
+  u32 client_index;
+  u32 context;
+};
+
+autoendian define fastacl_counters_get_reply {
+  u32 context;
+  i32 retval;
+  u64 total_processed;
+  u64 total_dropped;
+
+  u64 total_bytes_processed;
+  u64 total_bytes_dropped;
+  f64 total_pps;
+  f64 dropped_pps;
+  f64 total_l3_bps;
+  f64 total_l1_bps;
+  f64 dropped_l3_bps;
+  f64 dropped_l1_bps;
+  u32 n_hit_rules;
+  u64 total_policed;
+  u64 total_per_src_rl;
+  u64 total_shadow;
+  u64 total_redirected;
+  u64 syn_challenges_sent;
+  u64 syn_cookies_passed;
+  u64 syn_cookies_failed;
+  u64 dns_tc_sent;
+  u64 udp_knock_dropped;
+  u64 udp_knock_verified;
+};
+
+autoendian autoreply define fastacl_interface_enable_disable {
+  u32 client_index;
+  u32 context;
+  vl_api_interface_index_t sw_if_index;
+  bool enable_disable;
+};
+
+autoendian autoreply define fastacl_psample_enable {
+  u32 client_index;
+  u32 context;
+  bool enable;
+};
+
+autoendian autoreply define fastacl_rule_del_all {
+  u32 client_index;
+  u32 context;
+};
+
+autoendian autoreply define fastacl_rule_stats_set {
+  u32 client_index;
+  u32 context;
+  bool enable;
+};
+
+/* Named IP / Prefix Sets */
+
+autoendian define fastacl_ipset_create {
+  u32 client_index;
+  u32 context;
+  string name[64];
+  bool is_ip6;
+};
+
+autoendian define fastacl_ipset_create_reply {
+  u32 context;
+  i32 retval;
+  u32 set_id;
+};
+
+autoendian autoreply define fastacl_ipset_del {
+  u32 client_index;
+  u32 context;
+  u32 set_id;
+};
+
+autoendian autoreply define fastacl_ipset_clear {
+  u32 client_index;
+  u32 context;
+  u32 set_id;
+};
+
+autoendian autoreply define fastacl_ipset_entry_add_del {
+  u32 client_index;
+  u32 context;
+  u32 set_id;
+  bool is_add;
+  vl_api_prefix_t prefix;
+};
+
+autoendian define fastacl_ipset_dump {
+  u32 client_index;
+  u32 context;
+};
+
+autoendian define fastacl_ipset_details {
+  u32 context;
+  u32 set_id;
+  string name[64];
+  bool is_ip6;
+  u32 n_entries;
+};
+
+/* Active Scrubbing Challenges & Tunnel Decapsulation */
+
+autoendian autoreply define fastacl_scrub_config_set {
+  u32 client_index;
+  u32 context;
+  bool syn_cookie_enabled;
+  bool dns_tc_enabled;
+  bool udp_knock_enabled;
+  bool tunnel_decap_enabled;
+  u32 verified_ttl_sec;
+  u32 syn_dst_ipset_id;
+  u32 dns_dst_ipset_id;
+  u32 udp_knock_dst_ipset_id;
+  u32 udp_knock_window_ms;
+};
+
+autoendian define fastacl_scrub_config_get {
+  u32 client_index;
+  u32 context;
+};
+
+autoendian define fastacl_scrub_config_get_reply {
+  u32 context;
+  i32 retval;
+  bool syn_cookie_enabled;
+  bool dns_tc_enabled;
+  bool udp_knock_enabled;
+  bool tunnel_decap_enabled;
+  u32 verified_ttl_sec;
+  u32 syn_dst_ipset_id;
+  u32 dns_dst_ipset_id;
+  u32 udp_knock_dst_ipset_id;
+  u32 udp_knock_window_ms;
+};
