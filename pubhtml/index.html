@@ -1,0 +1,610 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Spillway — 100 Gbps VPP DDoS Scrubber &amp; FlowSpec Control Plane</title>
+  <meta name="description" content="Spillway is an Apache 2.0 inline DDoS scrubber and RFC 8955/8956 FlowSpec control plane for FD.io VPP: TupleMerge line-rate classification, active SYN/DNS/UDP scrubbing, GoBGP orchestration, and a zero-dependency Web UI.">
+  <link rel="icon" type="image/svg+xml" href="favicon.svg">
+  <link rel="stylesheet" href="assets/css/tokens.css">
+  <link rel="stylesheet" href="assets/css/site.css">
+</head>
+<body>
+  <a class="skip-link" href="#main-content">Skip to main content</a>
+
+  <header class="site-header">
+    <div class="container header-inner">
+      <a class="brand-mark" href="index.html" aria-label="Spillway home">
+        <span class="brand-emblem" aria-hidden="true">
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="square">
+            <path d="M2 8h20" stroke="#ffffff"/>
+            <path d="M9 8l5 9h8" stroke="#c82829"/>
+            <circle cx="9" cy="8" r="2.2" fill="#f0b429" stroke="none"/>
+          </svg>
+        </span>
+        <span class="brand-word">Spillway</span>
+        <span class="brand-tag">v2.0 · VPP</span>
+      </a>
+
+      <nav id="site-nav" class="site-nav" aria-label="Primary navigation">
+        <a href="index.html" aria-current="page">Overview</a>
+        <a href="docs/ddos-scrubbing-101.html">DDoS Scrubbing 101</a>
+        <a href="docs/quickstart.html">Quickstart</a>
+        <a href="docs/index.html">Documentation</a>
+        <a href="docs/reference.html">CLI &amp; Tuning</a>
+      </nav>
+
+      <div class="header-actions">
+        <a class="btn btn-outline-light btn-sm" href="https://github.com/metajar/spillway" target="_blank" rel="noopener">GitHub</a>
+        <a class="btn btn-signal btn-sm" href="docs/quickstart.html">Run in 60s</a>
+        <button id="nav-toggle" class="nav-toggle" type="button" aria-label="Toggle navigation" aria-expanded="false" aria-controls="site-nav">
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="square">
+            <line x1="3" y1="6" x2="21" y2="6"/><line x1="3" y1="12" x2="21" y2="12"/><line x1="3" y1="18" x2="21" y2="18"/>
+          </svg>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <main id="main-content">
+    <!-- Hero Masthead -->
+    <section class="masthead" id="hero-masthead" aria-labelledby="hero-title">
+      <div class="container masthead-grid">
+        <div class="masthead-copy">
+          <h1 id="hero-title">100 Gbps inline DDoS scrubbing on FD.io VPP.</h1>
+          <p class="masthead-lead">
+            Spillway diverts volumetric surges off your clean mainline at wire speed. It pairs a C data-plane plugin (TupleMerge FlowSpec, active SYN/DNS/UDP scrubbing, arbitrary bit/byte offsets, named IP sets) with live GoBGP orchestration and a zero-dependency Web UI.
+          </p>
+
+          <div class="masthead-provenance" aria-label="Technical provenance">
+            <span class="prov-tag">FD.io VPP 25.10 / 26.06</span>
+            <span class="prov-tag">RFC 8955 &amp; 8956 Dual-Stack</span>
+            <span class="prov-tag">GoBGP v4.12.0</span>
+            <span class="prov-tag">Apache License 2.0</span>
+          </div>
+
+          <div class="quickstart-rail" id="quickstart-action" aria-label="60-second quickstart commands">
+            <div class="qs-tabs" role="tablist" aria-label="Launch mode">
+              <button type="button" class="qs-tab" role="tab" data-qs="demo" aria-selected="true">
+                <span>Demo Simulator</span>
+                <span class="qs-time">15s</span>
+              </button>
+              <button type="button" class="qs-tab" role="tab" data-qs="docker" aria-selected="false">
+                <span>Docker + GoBGP</span>
+                <span class="qs-time">60s</span>
+              </button>
+              <button type="button" class="qs-tab" role="tab" data-qs="vpp" aria-selected="false">
+                <span>Build VPP Plugin</span>
+                <span class="qs-time">CMake</span>
+              </button>
+            </div>
+            <div class="qs-body">
+              <div class="qs-cmd-row">
+                <pre id="qs-cmd" class="qs-cmd">git clone https://github.com/metajar/spillway.git &amp;&amp; cd spillway
+python3 -m webui --backend mock --demo --user admin --password changeme</pre>
+                <button type="button" class="copy-btn" data-copy="#qs-cmd">Copy</button>
+              </div>
+              <div class="qs-note">
+                <span id="qs-note-text">Zero VPP or DPDK install required — opens live simulator at <code>http://127.0.0.1:8080</code> with active counters, rules, VIPs, and Packet Lab.</span>
+                <a id="qs-note-link" href="docs/quickstart.html#demo-mode" style="color: var(--signal-ochre); font-weight: 700;">Full Demo Guide &rarr;</a>
+              </div>
+            </div>
+          </div>
+
+          <div class="masthead-cta-row">
+            <a id="primary-cta" class="btn btn-signal" href="docs/quickstart.html">Start the 60s Quickstart</a>
+            <a class="btn btn-outline-light" href="docs/ddos-scrubbing-101.html">New to DDoS Scrubbing? Read 101</a>
+          </div>
+        </div>
+
+        <!-- Interactive Track-Switch Packet Router -->
+        <div class="switch-board" aria-label="Interactive packet track-switch simulator">
+          <div class="switch-board-head">
+            <span class="switch-board-title">Inline Track-Switch Classification Simulator</span>
+            <span class="switch-board-mode" id="switch-flow-label">UDP/53 QR=1 · 1,420B reflection</span>
+          </div>
+
+          <div class="packet-selector" role="group" aria-label="Select traffic profile to trace">
+            <button type="button" class="pkt-btn" data-pkt="dns" aria-pressed="true">DNS Amp (UDP/53)</button>
+            <button type="button" class="pkt-btn" data-pkt="https" aria-pressed="false">Clean HTTPS</button>
+            <button type="button" class="pkt-btn" data-pkt="syn" aria-pressed="false">TCP SYN Flood</button>
+            <button type="button" class="pkt-btn" data-pkt="ntp" aria-pressed="false">NTP Monlist Offset</button>
+            <button type="button" class="pkt-btn" data-pkt="v6udp" aria-pressed="false">IPv6 UDP Police</button>
+          </div>
+
+          <div class="track-svg-wrap">
+            <svg class="track-svg" viewBox="0 0 640 242" role="img" aria-label="Track-switch diagram routing dirty ingress traffic through Spillway to clean egress, active L4 challenge loop, or drop siding">
+              <!-- Track labels -->
+              <text x="16" y="24" fill="#afc2dc" font-family="Chivo Mono, monospace" font-size="11" font-weight="600">DIRTY INGRESS (L2 / L3)</text>
+              <text x="234" y="24" fill="#f0b429" font-family="Chivo Mono, monospace" font-size="11" font-weight="700">SPILLWAY NODE</text>
+              <text x="466" y="24" fill="#6ee7b7" font-family="Chivo Mono, monospace" font-size="11" font-weight="600">CLEAN EGRESS</text>
+              <text x="466" y="114" fill="#f0b429" font-family="Chivo Mono, monospace" font-size="11" font-weight="600">L4 CHALLENGE</text>
+              <text x="466" y="186" fill="#ff8b8b" font-family="Chivo Mono, monospace" font-size="11" font-weight="600">DROP SIDING</text>
+
+              <!-- Base rails -->
+              <path class="track-line-base" d="M 16 62 L 624 62"/>
+              <path class="track-line-base" d="M 322 62 L 386 138 L 624 138"/>
+              <path class="track-line-base" d="M 322 62 L 386 210 L 624 210"/>
+
+              <!-- Active animated rails -->
+              <path id="track-active-clean" class="track-line-active" stroke="#34d399" d="M 16 62 L 624 62" style="opacity:0.14"/>
+              <path id="track-active-challenge" class="track-line-active" stroke="#f0b429" d="M 16 62 L 322 62 L 386 138 L 624 138" style="opacity:0.14"/>
+              <path id="track-active-drop" class="track-line-active" stroke="#ef4444" d="M 16 62 L 322 62 L 386 210 L 624 210" style="opacity:1"/>
+
+              <!-- Ingress Node -->
+              <rect x="16" y="42" width="146" height="40" rx="3" fill="#102340" stroke="#476691" stroke-width="1.5"/>
+              <text x="28" y="59" fill="#ffffff" font-family="Chivo Mono, monospace" font-size="11" font-weight="700">100GbE / DPDK</text>
+              <text x="28" y="74" fill="#afc2dc" font-family="Chivo Mono, monospace" font-size="10">ip4/ip6 · l2-input</text>
+
+              <!-- Spillway Switch Node -->
+              <rect x="202" y="34" width="136" height="56" rx="3" fill="#173157" stroke="#f0b429" stroke-width="2"/>
+              <text x="214" y="55" fill="#f0b429" font-family="Archivo, sans-serif" font-size="13" font-weight="800">SPILLWAY</text>
+              <text x="214" y="72" fill="#e6edf7" font-family="Chivo Mono, monospace" font-size="10">TupleMerge + Scrub</text>
+              <!-- Pivoting turnout switch-blade -->
+              <line id="switch-blade" x1="322" y1="62" x2="346" y2="118" stroke="#ef4444" stroke-width="4" stroke-linecap="round"/>
+              <circle cx="322" cy="62" r="5" fill="#f0b429"/>
+
+              <!-- Output Platforms -->
+              <rect x="466" y="42" width="158" height="38" rx="3" fill="#0d2b22" stroke="#157347" stroke-width="1.5"/>
+              <text x="478" y="59" fill="#a7f3d0" font-family="Chivo Mono, monospace" font-size="11" font-weight="700">PERMIT / FIB OUT</text>
+              <text x="478" y="73" fill="#6ee7b7" font-family="Chivo Mono, monospace" font-size="9.5">Unchanged wire forward</text>
+
+              <rect x="466" y="122" width="158" height="32" rx="3" fill="#2c2108" stroke="#d89b12" stroke-width="1.5"/>
+              <text x="478" y="142" fill="#fde68a" font-family="Chivo Mono, monospace" font-size="10.5" font-weight="700">SYN / DNS TC / KNOCK</text>
+
+              <rect x="466" y="194" width="158" height="32" rx="3" fill="#320e12" stroke="#c82829" stroke-width="1.5"/>
+              <text x="478" y="214" fill="#fecaca" font-family="Chivo Mono, monospace" font-size="10.5" font-weight="700">DROP + PSAMPLE 1:N</text>
+            </svg>
+          </div>
+
+          <div class="switch-readout">
+            <dl class="readout-meta" style="margin:0;">
+              <div class="readout-cell">
+                <dt>Verdict</dt>
+                <dd id="ro-verdict" class="verdict-drop">DROP &rarr; Drop Siding</dd>
+              </div>
+              <div class="readout-cell">
+                <dt>Data-Plane Cost</dt>
+                <dd id="ro-lookup">1 probe + 1b payload check</dd>
+              </div>
+              <div class="readout-cell">
+                <dt>Pipeline Stage</dt>
+                <dd id="ro-engine">FlowSpec + Bit Offset + psample</dd>
+              </div>
+            </dl>
+            <pre id="ro-cli" class="readout-cli">fastacl rule add order 20 dst 198.51.100.0/24 proto 17 src-port 53 pkt-len 512-65535 offset payload 2 bit 0 len 1 value 0x1 action drop sample 1000</pre>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Ruled Capability Ledger -->
+    <section class="schedule-strip" aria-labelledby="guarantees-heading">
+      <h2 id="guarantees-heading" class="sr-only">Core engineering guarantees</h2>
+      <div class="container schedule-strip-grid">
+        <div class="schedule-cell">
+          <h3>TupleMerge Line-Rate Classifier</h3>
+          <p>Lookup cost scales with distinct mask shapes, not rule count. Compact 8B/16B bihash keys fit inside a single cache line, tested to 1M rules at 100 GbE.</p>
+          <span class="schedule-code">O(SHAPES) · BIHASH</span>
+        </div>
+        <div class="schedule-cell">
+          <h3>Active L4 Challenges &amp; Decap</h3>
+          <p>Stateless TCP SYN cookies, DNS TC=1 truncation, UDP first-packet knock verification, and IPIP/GRE/VXLAN tunnel peeling directly inside the VPP C node.</p>
+          <span class="schedule-code">C DATA PLANE</span>
+        </div>
+        <div class="schedule-cell">
+          <h3>Live GoBGP &amp; VIP Automation</h3>
+          <p>Per-VIP PPS/BPS/drop-ratio anomaly engine triggers SYN cookies, policers, and GoBGP unicast diversion or FlowSpec announcements with 1-click withdrawal.</p>
+          <span class="schedule-code">RFC 8955 / 8956</span>
+        </div>
+        <div class="schedule-cell">
+          <h3>Zero-Dependency Control Plane</h3>
+          <p>Python 3 stdlib + VPP binary API Web UI with hitless add-before-delete reordering, Packet Lab hex diffing, Snapshots, RBAC, and Prometheus <code>/metrics</code>.</p>
+          <span class="schedule-code">STDLIB + VPP PAPI</span>
+        </div>
+      </div>
+    </section>
+
+    <!-- REAL APPLICATION SCREENSHOT SHOWCASE -->
+    <section class="band" id="application-showcase" aria-labelledby="showcase-heading">
+      <div class="container">
+        <div class="section-head">
+          <div>
+            <h2 id="showcase-heading">Inside the Spillway Console</h2>
+            <p>Every plate below is captured live from the actual Spillway Web UI running in simulator mode (<code>python3 -m webui --backend mock --demo</code>). Click any plate to inspect at full 1600&times;960 resolution.</p>
+          </div>
+          <a class="btn btn-outline-dark btn-sm" href="docs/quickstart.html#demo-mode">Run this exact UI locally &rarr;</a>
+        </div>
+
+        <div class="showcase-bar">
+          <div class="plate-tabs" role="tablist" aria-label="Spillway Web UI screens">
+            <button type="button" class="plate-tab" role="tab" data-plate="ruleset" aria-selected="true"><span class="plate-num">01</span> Ruleset</button>
+            <button type="button" class="plate-tab" role="tab" data-plate="ruleset-dark" aria-selected="false"><span class="plate-num">01D</span> NOC Dark</button>
+            <button type="button" class="plate-tab" role="tab" data-plate="composer" aria-selected="false"><span class="plate-num">01C</span> Rule Composer</button>
+            <button type="button" class="plate-tab" role="tab" data-plate="datapath" aria-selected="false"><span class="plate-num">02</span> Datapath &amp; Scrub</button>
+            <button type="button" class="plate-tab" role="tab" data-plate="ipsets" aria-selected="false"><span class="plate-num">03</span> IP Sets &amp; Feeds</button>
+            <button type="button" class="plate-tab" role="tab" data-plate="bgp" aria-selected="false"><span class="plate-num">04</span> VIPs &amp; GoBGP</button>
+            <button type="button" class="plate-tab" role="tab" data-plate="lab" aria-selected="false"><span class="plate-num">05</span> Packet Lab</button>
+            <button type="button" class="plate-tab" role="tab" data-plate="engine" aria-selected="false"><span class="plate-num">06</span> Tuples &amp; Admin</button>
+          </div>
+        </div>
+
+        <figure class="plate-stage" style="margin:0;">
+          <div class="plate-frame-bar">
+            <span id="plate-title" class="plate-caption-title">FlowSpec Ruleset — Exact Evaluation Precedence &amp; Hitless Reordering</span>
+            <div class="plate-frame-meta">
+              <span id="plate-badge" class="stamp stamp-ochre">Tab 01 · Daylight Theme</span>
+            </div>
+          </div>
+          <div class="plate-image-wrap" data-zoom-img title="Click to inspect full resolution">
+            <img id="plate-img" src="assets/screenshots/webui-ruleset.png" alt="FlowSpec Ruleset — Exact Evaluation Precedence &amp; Hitless Reordering" width="1600" height="960">
+          </div>
+          <figcaption class="plate-footer">
+            <p id="plate-desc">Drag-and-drop hitless rule ordering (add-before-delete via VPP binary API), live PPS/L1-bps counters per rule, @ipset references, psample ratios, shadow dry-run flags, and TTL countdowns.</p>
+            <span class="stamp stamp-navy">Click image to zoom</span>
+          </figcaption>
+        </figure>
+      </div>
+    </section>
+
+    <!-- PAIRED ATTACK-VECTOR TO EXECUTABLE CLI TIMETABLE -->
+    <section class="band band-platform" id="mitigation-playbook" aria-labelledby="playbook-heading">
+      <div class="container">
+        <div class="section-head">
+          <div>
+            <h2 id="playbook-heading">Real Attack Vectors, Exact Spillway Commands</h2>
+            <p>Every mitigation below runs at line rate in VPP's worker threads and can be installed from the Web UI templates, VPP CLI, binary API, or GoBGP FlowSpec.</p>
+          </div>
+          <a class="btn btn-navy btn-sm" href="docs/flowspec-and-rules.html#templates">View all 17 built-in templates &rarr;</a>
+        </div>
+
+        <div class="table-scroll">
+          <table class="timetable">
+            <thead>
+              <tr>
+                <th>Attack Vector</th>
+                <th>Provenance</th>
+                <th>Verdict</th>
+                <th>Executable VPP Command</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td class="col-vector">
+                  DNS Amplification
+                  <span class="vector-sub">Reflected UDP/53 responses &gt; 512B with pre-drop psample tap</span>
+                </td>
+                <td><span class="stamp stamp-blue">RFC 8955</span></td>
+                <td><span class="stamp stamp-drop">DROP · 1:1000</span></td>
+                <td class="col-cli"><code>fastacl rule add order 20 dst 198.51.100.0/24 proto 17 src-port 53 pkt-len 512-65535 action drop sample 1000</code></td>
+              </tr>
+              <tr>
+                <td class="col-vector">
+                  NTP Monlist Reflection
+                  <span class="vector-sub">Exact 4-byte payload offset matching mode-7 signature</span>
+                </td>
+                <td><span class="stamp stamp-ochre">Byte Offset</span></td>
+                <td><span class="stamp stamp-drop">DROP · SHADOW</span></td>
+                <td class="col-cli"><code>fastacl rule add order 50 dst 198.51.100.0/24 proto 17 dst-port 123 offset payload 0 bytes 4 value 0x1700032a mask 0x07ffffff action drop shadow</code></td>
+              </tr>
+              <tr>
+                <td class="col-vector">
+                  DNS Response Flood (QR=1)
+                  <span class="vector-sub">1-bit offset at payload byte 2, bit 0 drops unsolicited replies</span>
+                </td>
+                <td><span class="stamp stamp-ochre">Bit Offset</span></td>
+                <td><span class="stamp stamp-drop">DROP</span></td>
+                <td class="col-cli"><code>fastacl rule add order 55 proto 17 dst-port 53 offset payload 2 bit 0 len 1 value 0x1 action drop</code></td>
+              </tr>
+              <tr>
+                <td class="col-vector">
+                  TCP SYN Flood (HTTPS VIP)
+                  <span class="vector-sub">Stateless cryptographic SYN-ACK cookies verify real sources</span>
+                </td>
+                <td><span class="stamp stamp-navy">C Scrub Engine</span></td>
+                <td><span class="stamp stamp-ochre">SYN COOKIE</span></td>
+                <td class="col-cli"><code>fastacl scrub syn-cookie enable verified-ttl 300 dst-set @edge-vips</code></td>
+              </tr>
+              <tr>
+                <td class="col-vector">
+                  Per-Source Game / VoIP UDP Flood
+                  <span class="vector-sub">Fair-share per-source token bucket preserves clean players</span>
+                </td>
+                <td><span class="stamp stamp-navy">Per-Src RL</span></td>
+                <td><span class="stamp stamp-ochre">POLICE 250/src</span></td>
+                <td class="col-cli"><code>fastacl rule add order 25 dst 198.51.100.0/24 proto 17 dst-port 27015-27050 action police per-src-pps 250 per-src-burst 500</code></td>
+              </tr>
+              <tr>
+                <td class="col-vector">
+                  Allow-Only HTTPS via Negation
+                  <span class="vector-sub">Drop all TCP traffic to VIP except port 443 in one rule</span>
+                </td>
+                <td><span class="stamp stamp-blue">Negation !not</span></td>
+                <td><span class="stamp stamp-drop">DROP !443</span></td>
+                <td class="col-cli"><code>fastacl rule add order 45 dst 198.51.100.10/32 proto 6 not dst-port 443 action drop</code></td>
+              </tr>
+              <tr>
+                <td class="col-vector">
+                  Botnet Threat Feed Blocklist
+                  <span class="vector-sub">O(distinct prefix lengths) named IP set synced from Spamhaus/FireHOL</span>
+                </td>
+                <td><span class="stamp stamp-navy">Named IP Set</span></td>
+                <td><span class="stamp stamp-drop">DROP @set</span></td>
+                <td class="col-cli"><code>fastacl rule add order 15 src-set @botnet-blocklist action drop</code></td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <!-- FINITE WHOLE-CELL MATCH & ACTION CATALOG -->
+    <section class="band" id="match-catalog" aria-labelledby="catalog-heading">
+      <div class="container">
+        <div class="section-head">
+          <div>
+            <h2 id="catalog-heading">Complete Match Criteria &amp; Action Matrix</h2>
+            <p>All 12 RFC 8955/8956 FlowSpec primitives plus Spillway v2 extended packet inspection, negation, active actions, and dry-run safety.</p>
+          </div>
+          <a class="btn btn-outline-dark btn-sm" href="docs/flowspec-and-rules.html">Full Rule Specification &rarr;</a>
+        </div>
+
+        <div class="roster-grid">
+          <article class="roster-cell">
+            <h3>Destination &amp; Source Prefix</h3>
+            <p>Dual-stack IPv4 &amp; IPv6 CIDR matching. Rules without an address apply automatically to both IPv4 and IPv6.</p>
+            <div class="roster-syntax">dst / dst6 · src / src6 · !not</div>
+            <div class="roster-meta"><span class="roster-id">M-01 / M-02</span><span class="stamp stamp-blue">RFC 8955/56</span></div>
+          </article>
+          <article class="roster-cell">
+            <h3>Protocol &amp; Port Ranges</h3>
+            <p>IP protocol 0–255 plus single or range matching on destination, source, or either port (e.g. Memcached 11211).</p>
+            <div class="roster-syntax">proto · dst-port · src-port · port</div>
+            <div class="roster-meta"><span class="roster-id">M-03 – M-06</span><span class="stamp stamp-blue">RFC 8955/56</span></div>
+          </article>
+          <article class="roster-cell">
+            <h3>ICMP &amp; TCP Flags Bitmask</h3>
+            <p>ICMP/ICMPv6 type &amp; code plus exact value/mask TCP flag filtering (SYN-only, RST, NULL, XMAS scans).</p>
+            <div class="roster-syntax">icmp-type · icmp-code · tcp-flags</div>
+            <div class="roster-meta"><span class="roster-id">M-07 – M-09</span><span class="stamp stamp-blue">RFC 8955/56</span></div>
+          </article>
+          <article class="roster-cell">
+            <h3>Length, DSCP &amp; Fragments</h3>
+            <p>Packet length range, 6-bit DSCP value, and fragment flag bitmask (DF, Is-a-Fragment, First-Fragment, Last-Fragment).</p>
+            <div class="roster-syntax">pkt-len · dscp · fragment</div>
+            <div class="roster-meta"><span class="roster-id">M-10 – M-12</span><span class="stamp stamp-blue">RFC 8955/56</span></div>
+          </article>
+          <article class="roster-cell">
+            <h3>Byte &amp; Bit Offsets (4/Rule)</h3>
+            <p>Anchor at L3, L4, or Payload. Match up to 64-bit masked values or cross-byte bit fields (IPv6 20b Flow Label, DNS QR=1).</p>
+            <div class="roster-syntax">offset l3|l4|payload ...</div>
+            <div class="roster-meta"><span class="roster-id">EXT-01</span><span class="stamp stamp-ochre">Spillway v2</span></div>
+          </article>
+          <article class="roster-cell">
+            <h3>Payload Substring &amp; Fingerprints</h3>
+            <p>Bounded payload scan up to 32B (2048B max depth), plus TTL/HopLimit ranges, IPv4 IP-ID ranges, and 802.1Q VLAN ID.</p>
+            <div class="roster-syntax">substr · ttl · ip-id · vlan</div>
+            <div class="roster-meta"><span class="roster-id">EXT-02</span><span class="stamp stamp-ochre">Spillway v2</span></div>
+          </article>
+          <article class="roster-cell">
+            <h3>Named IP Sets &amp; Negation</h3>
+            <p>Reference dynamic IPv4/IPv6 prefix sets (<code>@name</code>) with O(distinct prefix lengths) lookup and per-field <code>not</code> inversion.</p>
+            <div class="roster-syntax">src-set · dst-set · not &lt;field&gt;</div>
+            <div class="roster-meta"><span class="roster-id">EXT-03</span><span class="stamp stamp-ochre">Spillway v2</span></div>
+          </article>
+          <article class="roster-cell">
+            <h3>Drop, Police, Redirect, Permit</h3>
+            <p>Plus aggregate &amp; per-src token buckets, DSCP remarking, interface redirect, <code>shadow</code> dry-run, <code>ttl-sec</code> expiry, and <code>psample</code> 1:N.</p>
+            <div class="roster-syntax">drop · police · redirect · permit</div>
+            <div class="roster-meta"><span class="roster-id">ACT-01 – 04</span><span class="stamp stamp-clean">Actions</span></div>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <!-- DOCUMENTATION LEARNING PATH + 100 GbE HARDWARE TUNING LEDGER -->
+    <section class="band band-platform" id="docs-and-tuning" aria-labelledby="docs-ledger-heading">
+      <div class="container">
+        <div class="section-head">
+          <div>
+            <h2 id="docs-ledger-heading">From First Principles to 100 GbE Bare Metal</h2>
+            <p>Start with DDoS Scrubbing 101 if you have never built a scrubbing center before, or jump straight to the VPP architecture, GoBGP playbook, and 32-worker ConnectX-7 tuning guide.</p>
+          </div>
+          <a class="btn btn-navy btn-sm" href="docs/index.html">Open Documentation Hub &rarr;</a>
+        </div>
+
+        <div class="split-ledger">
+          <div>
+            <ol class="learning-list">
+              <li class="learning-item">
+                <a class="learning-link" href="docs/ddos-scrubbing-101.html">
+                  <span class="learning-track">DOC 01</span>
+                  <div>
+                    <h3>DDoS Scrubbing 101</h3>
+                    <p>Attack taxonomy, dirty vs clean traffic paths, BGP unicast diversion vs RTBH vs FlowSpec, and L2 bridged vs L3 routed scrubbing.</p>
+                  </div>
+                  <span class="learning-arrow">&rarr;</span>
+                </a>
+              </li>
+              <li class="learning-item">
+                <a class="learning-link" href="docs/quickstart.html">
+                  <span class="learning-track">DOC 02</span>
+                  <div>
+                    <h3>Quickstarts &amp; Deployment</h3>
+                    <p>15s simulator mode, all-in-one Docker Compose (VPP + GoBGP + Web UI), out-of-tree CMake build, and TLS reverse-proxy hardening.</p>
+                  </div>
+                  <span class="learning-arrow">&rarr;</span>
+                </a>
+              </li>
+              <li class="learning-item">
+                <a class="learning-link" href="docs/architecture.html">
+                  <span class="learning-track">DOC 03</span>
+                  <div>
+                    <h3>VPP Data Plane &amp; TupleMerge</h3>
+                    <p>How Tuple Space Search, TupleMerge prefix relaxation, 8B/16B bihash key narrowing, feature arcs, and statseg counters hit 100 Gbps.</p>
+                  </div>
+                  <span class="learning-arrow">&rarr;</span>
+                </a>
+              </li>
+              <li class="learning-item">
+                <a class="learning-link" href="docs/flowspec-and-rules.html">
+                  <span class="learning-track">DOC 04</span>
+                  <div>
+                    <h3>Rules, Offsets, IP Sets &amp; Feeds</h3>
+                    <p>All 12 RFC match criteria, L3/L4/Payload bit &amp; byte offsets, negation, threat feeds, hitless reordering, and the 17 built-in templates.</p>
+                  </div>
+                  <span class="learning-arrow">&rarr;</span>
+                </a>
+              </li>
+              <li class="learning-item">
+                <a class="learning-link" href="docs/active-scrubbing.html">
+                  <span class="learning-track">DOC 05</span>
+                  <div>
+                    <h3>Active L4 Scrubbing &amp; Packet Lab</h3>
+                    <p>Stateless SYN cookies, DNS TC=1 truncation, UDP knock, IPIP/GRE/VXLAN decapsulation, NIC rte_flow offload, and Auto-Signature diffing.</p>
+                  </div>
+                  <span class="learning-arrow">&rarr;</span>
+                </a>
+              </li>
+              <li class="learning-item">
+                <a class="learning-link" href="docs/gobgp-and-automation.html">
+                  <span class="learning-track">DOC 06</span>
+                  <div>
+                    <h3>GoBGP, VIP Automation &amp; Fleet Ops</h3>
+                    <p>Autonomous per-VIP thresholds, live GoBGP neighbor &amp; FlowSpec sync, 1-click incident withdrawal, snapshots, cluster sync, RBAC, Prometheus.</p>
+                  </div>
+                  <span class="learning-arrow">&rarr;</span>
+                </a>
+              </li>
+              <li class="learning-item">
+                <a class="learning-link" href="docs/reference.html">
+                  <span class="learning-track">DOC 07</span>
+                  <div>
+                    <h3>CLI, REST API &amp; 100 GbE Tuning</h3>
+                    <p>Complete VPP CLI reference, binary &amp; REST API endpoints, env vars, and production 32-worker ConnectX-7 startup.conf tuning.</p>
+                  </div>
+                  <span class="learning-arrow">&rarr;</span>
+                </a>
+              </li>
+            </ol>
+          </div>
+
+          <div>
+            <div class="code-frame" style="margin-top:0;">
+              <div class="code-frame-head">
+                <span>/etc/vpp/startup.conf — 32-Worker ConnectX-7 · 1M Rules @ 100 GbE</span>
+                <button type="button" class="copy-btn" data-copy="#tuning-conf">Copy</button>
+              </div>
+              <pre id="tuning-conf">fastacl {
+  tss-bihash-buckets 1048576
+}
+memory  { main-heap-size 12G  main-heap-page-size 2M }
+statseg { size 12G }
+buffers { buffers-per-numa 2097152 }
+cpu     { main-core 0  corelist-workers 1-31 }
+dpdk {
+  no-multi-seg
+  no-tx-checksum-offload
+  dev 0000:81:00.0 {
+    num-rx-queues 32  num-tx-queues 32
+    num-rx-desc 4096  num-tx-desc 4096
+    rss { ipv4 ipv6 l3-src-only }
+  }
+}</pre>
+            </div>
+
+            <div class="callout callout-warn" style="margin-top:16px;">
+              <div class="callout-head">
+                <span class="stamp stamp-ochre">HARDWARE LAB FINDING</span>
+                <span>Why <code>num-rx-desc 4096</code> beats <code>8192</code> at 1M rules</span>
+              </div>
+              <p>Oversized RX descriptor rings evict the TupleMerge bihash table from last-level cache, turning every per-rule counter write into a cache miss. In Spillway's hardware lab, <code>4096</code> measures an order of magnitude less ingress loss than <code>8192</code> at one million rules—and <code>rss { ipv4 ipv6 }</code> is mandatory so IPv6 doesn't collapse onto a single worker queue.</p>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- CLOSING SIGNAL BAND -->
+    <section class="band band-navy" aria-labelledby="close-heading">
+      <div class="container">
+        <div class="section-head" style="margin-bottom:22px;">
+          <div>
+            <h2 id="close-heading">Ready to put a real 100G scrubber in your lab?</h2>
+            <p>Spin up the live simulator in 15 seconds with zero dependencies, or deploy VPP + GoBGP + Spillway via Docker Compose.</p>
+          </div>
+          <div class="masthead-cta-row" style="margin-top:0;">
+            <a class="btn btn-signal" href="docs/quickstart.html">Launch Quickstart</a>
+            <a class="btn btn-outline-light" href="docs/ddos-scrubbing-101.html">Read DDoS Scrubbing 101</a>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="container">
+      <div class="footer-grid">
+        <div class="footer-col">
+          <div class="brand-mark" style="margin-bottom:12px;">
+            <span class="brand-emblem" aria-hidden="true">
+              <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="square">
+                <path d="M2 8h20" stroke="#ffffff"/><path d="M9 8l5 9h8" stroke="#c82829"/><circle cx="9" cy="8" r="2.2" fill="#f0b429" stroke="none"/>
+              </svg>
+            </span>
+            <span class="brand-word">Spillway</span>
+          </div>
+          <p style="font-size:0.88rem; line-height:1.55; max-width:34ch;">
+            High-performance FD.io VPP inline DDoS scrubber &amp; RFC 8955/8956 FlowSpec control plane hosted at <code>spillway.henrynetworks.com</code>.
+          </p>
+        </div>
+
+        <div class="footer-col">
+          <h3>Learn &amp; Start</h3>
+          <ul>
+            <li><a href="docs/ddos-scrubbing-101.html">DDoS Scrubbing 101</a></li>
+            <li><a href="docs/quickstart.html">60-Second Quickstart</a></li>
+            <li><a href="docs/architecture.html">VPP &amp; TupleMerge Architecture</a></li>
+            <li><a href="docs/index.html">Documentation Index</a></li>
+          </ul>
+        </div>
+
+        <div class="footer-col">
+          <h3>Operate</h3>
+          <ul>
+            <li><a href="docs/flowspec-and-rules.html">Rules, Offsets &amp; IP Sets</a></li>
+            <li><a href="docs/active-scrubbing.html">Active Scrubbing &amp; Packet Lab</a></li>
+            <li><a href="docs/gobgp-and-automation.html">GoBGP &amp; VIP Automation</a></li>
+            <li><a href="docs/reference.html">CLI, REST API &amp; 100G Tuning</a></li>
+          </ul>
+        </div>
+
+        <div class="footer-col">
+          <h3>Project</h3>
+          <ul>
+            <li><a href="https://github.com/metajar/spillway" target="_blank" rel="noopener">GitHub Repository</a></li>
+            <li><a href="https://fd.io/" target="_blank" rel="noopener">FD.io VPP</a></li>
+            <li><a href="https://www.rfc-editor.org/rfc/rfc8955" target="_blank" rel="noopener">RFC 8955 (IPv4 FlowSpec)</a></li>
+            <li><a href="https://www.rfc-editor.org/rfc/rfc8956" target="_blank" rel="noopener">RFC 8956 (IPv6 FlowSpec)</a></li>
+          </ul>
+        </div>
+      </div>
+
+      <div class="footer-bottom">
+        <span>Licensed under the Apache License 2.0. Derived from FastACL — Community Edition (independent project, not affiliated with or endorsed by FastNetMon).</span>
+        <span class="mono">spillway.henrynetworks.com</span>
+      </div>
+    </div>
+  </footer>
+
+  <dialog id="img-lightbox" class="lightbox" aria-label="Full resolution screenshot preview">
+    <div class="lightbox-bar">
+      <strong id="lightbox-title" style="font-family:var(--font-display); font-size:0.95rem;">Spillway Web UI</strong>
+      <button type="button" id="lightbox-close" class="btn btn-signal btn-sm">Close</button>
+    </div>
+    <div id="lightbox-body" class="lightbox-body"></div>
+  </dialog>
+
+  <script type="module" src="assets/js/site.js"></script>
+</body>
+</html>

@@ -1,0 +1,315 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>DDoS Scrubbing 101 — Spillway Documentation</title>
+  <meta name="description" content="Complete introduction to DDoS scrubbing: volumetric amplification, SYN floods, dirty-in/clean-out scrubbing topologies, BGP unicast diversion vs RTBH vs FlowSpec, L2 bridged vs L3 routed inline scrubbing, and active L4 challenges.">
+  <link rel="icon" type="image/svg+xml" href="../favicon.svg">
+  <link rel="stylesheet" href="../assets/css/tokens.css">
+  <link rel="stylesheet" href="../assets/css/site.css">
+  <link rel="stylesheet" href="../assets/css/docs.css">
+</head>
+<body>
+  <a class="skip-link" href="#main-content">Skip to main content</a>
+
+  <header class="site-header">
+    <div class="container header-inner">
+      <a class="brand-mark" href="../index.html" aria-label="Spillway home">
+        <span class="brand-emblem" aria-hidden="true">
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="square">
+            <path d="M2 8h20" stroke="#ffffff"/><path d="M9 8l5 9h8" stroke="#c82829"/><circle cx="9" cy="8" r="2.2" fill="#f0b429" stroke="none"/>
+          </svg>
+        </span>
+        <span class="brand-word">Spillway</span>
+        <span class="brand-tag">Docs</span>
+      </a>
+      <nav id="site-nav" class="site-nav" aria-label="Primary navigation">
+        <a href="../index.html">Overview</a>
+        <a href="ddos-scrubbing-101.html" aria-current="page">DDoS Scrubbing 101</a>
+        <a href="quickstart.html">Quickstart</a>
+        <a href="index.html">Documentation</a>
+        <a href="reference.html">CLI &amp; Tuning</a>
+      </nav>
+      <div class="header-actions">
+        <a class="btn btn-outline-light btn-sm" href="https://github.com/metajar/spillway" target="_blank" rel="noopener">GitHub</a>
+        <a class="btn btn-signal btn-sm" href="quickstart.html">Run in 60s</a>
+        <button id="nav-toggle" class="nav-toggle" type="button" aria-label="Toggle navigation" aria-expanded="false" aria-controls="site-nav">
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="square">
+            <line x1="3" y1="6" x2="21" y2="6"/><line x1="3" y1="12" x2="21" y2="12"/><line x1="3" y1="18" x2="21" y2="18"/>
+          </svg>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <div class="docs-mobile-bar">
+    <strong style="font-family:var(--font-display); font-size:0.9rem;">01 · DDoS Scrubbing 101</strong>
+    <button type="button" id="docs-sidebar-toggle" class="btn btn-outline-dark btn-sm" aria-expanded="false" aria-controls="docs-sidebar">Menu</button>
+  </div>
+
+  <div class="docs-shell">
+    <aside id="docs-sidebar" class="docs-sidebar" aria-label="Documentation chapters">
+      <div class="docs-search-wrap">
+        <label for="docs-search" class="sr-only">Filter documentation pages</label>
+        <input id="docs-search" class="docs-search" type="search" placeholder="Filter chapters…">
+      </div>
+      <div class="docs-nav-group">
+        <div class="docs-nav-title">Getting Started</div>
+        <ul class="docs-nav-list">
+          <li><a href="index.html"><span class="nav-code">00</span> Documentation Hub</a></li>
+          <li><a href="ddos-scrubbing-101.html" aria-current="page"><span class="nav-code">01</span> DDoS Scrubbing 101</a></li>
+          <li><a href="quickstart.html"><span class="nav-code">02</span> Quickstarts &amp; Deploy</a></li>
+        </ul>
+      </div>
+      <div class="docs-nav-group">
+        <div class="docs-nav-title">Data Plane &amp; Mitigation</div>
+        <ul class="docs-nav-list">
+          <li><a href="architecture.html"><span class="nav-code">03</span> VPP &amp; TupleMerge</a></li>
+          <li><a href="flowspec-and-rules.html"><span class="nav-code">04</span> Rules, Offsets &amp; IP Sets</a></li>
+          <li><a href="active-scrubbing.html"><span class="nav-code">05</span> Active Scrub &amp; Packet Lab</a></li>
+        </ul>
+      </div>
+      <div class="docs-nav-group">
+        <div class="docs-nav-title">Automation &amp; Reference</div>
+        <ul class="docs-nav-list">
+          <li><a href="gobgp-and-automation.html"><span class="nav-code">06</span> GoBGP, VIPs &amp; Fleet</a></li>
+          <li><a href="reference.html"><span class="nav-code">07</span> CLI, API &amp; 100G Tuning</a></li>
+        </ul>
+      </div>
+    </aside>
+
+    <main id="main-content" class="docs-main">
+      <article class="docs-article">
+        <nav class="docs-breadcrumb" aria-label="Breadcrumb">
+          <a href="../index.html">Spillway</a>
+          <span>/</span>
+          <a href="index.html">Docs</a>
+          <span>/</span>
+          <span>DDoS Scrubbing 101</span>
+        </nav>
+
+        <header class="docs-header">
+          <h1>DDoS Scrubbing 101: From First Principles</h1>
+          <p class="docs-lead">A practical guide for network engineers and operators getting started with inline DDoS mitigation—covering how attacks overwhelm networks, how scrubbing centers divert and clean traffic, and why Spillway runs on FD.io VPP instead of a stateful Linux firewall.</p>
+          <div class="docs-meta-row">
+            <span class="stamp stamp-ochre">Foundations Guide</span>
+            <span class="stamp stamp-blue">L2 / L3 / L4 / BGP</span>
+            <span class="stamp stamp-navy">15 min read</span>
+          </div>
+        </header>
+
+        <h2 id="what-is-scrubbing">What is DDoS scrubbing?</h2>
+        <p>A Distributed Denial of Service (DDoS) attack tries to exhaust one of three finite resources on your network: <strong>link bandwidth (bps)</strong>, <strong>packet-processing rate (pps)</strong>, or <strong>connection state tables (memory/CPU)</strong>. A <em>DDoS scrubber</em> sits in front of your protected prefixes, receives raw "dirty" Internet traffic, discards or challenges malicious packets at wire speed, and forwards only "clean" traffic onward to your origin servers.</p>
+        <p>Think of a hydroelectric dam's <strong>spillway</strong>: during normal flow, traffic moves smoothly down the mainline. When a sudden volumetric flood hits, the spillway diverts the destructive surge away from the turbines so the power station stays online without ever shutting down.</p>
+
+        <h2 id="why-firewalls-fail">Why traditional firewalls and Linux iptables fail at 100G</h2>
+        <p>A common mistake when building a first mitigation node is placing a stateful firewall (or Linux <code>iptables</code> / <code>nftables</code> with <code>conntrack</code>) in front of an edge link. Under a 20–148 Mpps small-packet flood, stateful kernel stacks collapse for three concrete reasons:</p>
+        <ul>
+          <li><strong>Conntrack table exhaustion:</strong> Every spoofed TCP SYN or random-source UDP packet allocates a state entry in kernel memory. At 10 million spoofed sources per second, the state table fills in milliseconds and legitimate users get dropped.</li>
+          <li><strong>Per-packet Linux kernel overhead:</strong> Interrupts, <code>sk_buff</code> allocations, context switches, and locks cap standard Linux forwarding well below 100 Gbps small-frame line rate (148.8 Mpps at 64B Ethernet frames).</li>
+          <li><strong>Linear rule scans (O(N)):</strong> Evaluating 50,000 ACL rules sequentially per packet destroys CPU throughput. Spillway avoids all three by running <strong>statelessly in userspace via FD.io VPP + DPDK</strong> with an <strong>O(distinct mask shapes)</strong> TupleMerge classifier.</li>
+        </ul>
+
+        <h2 id="attack-taxonomy">Anatomy of real DDoS attacks</h2>
+        <p>Most production DDoS events fall into four operational categories. Knowing which category you are seeing immediately tells you which Spillway mechanism stops it without harming legitimate users:</p>
+
+        <div class="table-scroll">
+          <table class="doc-table">
+            <thead>
+              <tr>
+                <th>Attack Class</th>
+                <th>Wire Signature</th>
+                <th>Why It Hurts</th>
+                <th>Spillway Mitigation</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td><strong>UDP Reflection &amp; Amplification</strong><br>DNS, NTP, CLDAP, Memcached, SSDP</td>
+                <td>Spoofed victim IP sent to open amplifiers; massive responses arrive from <code>src-port 53/123/389/11211</code> with large packet sizes (512–1500B).</td>
+                <td>Saturates transit link bandwidth (Gbps). 1 Gbps of attacker requests can produce 50–100 Gbps of reflected traffic.</td>
+                <td>FlowSpec drop on <code>src-port</code> + <code>pkt-len</code>, or exact payload offset (e.g. DNS <code>QR=1</code> 1-bit offset or NTP monlist <code>0x1700032a</code>).</td>
+              </tr>
+              <tr>
+                <td><strong>TCP State Exhaustion</strong><br>SYN, SYN-ACK, ACK, RST floods</td>
+                <td>Millions of packets/sec with random spoofed source IPs carrying <code>SYN</code> (<code>0x02</code>) or bogus <code>RST/ACK</code> flags targeting ports 80/443.</td>
+                <td>Fills server SYN backlog queues and crashes stateful load balancers or firewalls even at moderate Gbps.</td>
+                <td><strong>Stateless TCP SYN Cookies</strong> in Spillway's C data plane (challenges unverified SYNs with cryptographic SYN-ACK, caches real sources) + TCP flag bitmask drops.</td>
+              </tr>
+              <tr>
+                <td><strong>Fragmentation &amp; Header Abuse</strong><br>Non-first fragments, low-TTL, fixed IP-ID</td>
+                <td>Orphaned non-initial IP fragments (<code>ISF</code> set, <code>FF</code> unset) or botnet packets with anomalous TTL (1–8) or constant IP-ID.</td>
+                <td>Forces routers/hosts to hold fragmented reassembly buffers until memory exhaustion; bypasses naive L4 port rules.</td>
+                <td>RFC 8955 fragment bitmask (<code>flags 0x02 mask 0x06</code>), TTL range, IP-ID range, or IPIP/GRE/VXLAN tunnel peeling.</td>
+              </tr>
+              <tr>
+                <td><strong>Application &amp; Unspoofed Botnet Floods</strong><br>Game/VoIP UDP, DNS query floods, HTTP botnets</td>
+                <td>Real non-spoofed IPs sending valid protocol packets at high rate or containing repeating botnet payload strings.</td>
+                <td>Harder to filter by simple port drop because real customers use the exact same destination port.</td>
+                <td><strong>Per-source fair-share policing</strong> (e.g. 250 pps/src), <strong>DNS TC=1</strong> (forces TCP retry), <strong>UDP First-Packet Knock</strong>, <strong>Named IP Sets</strong> (threat feeds), or <strong>Packet Lab Auto-Signature</strong> payload offsets.</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+
+        <h2 id="scrubbing-topologies">Scrubbing topologies: Inline vs On-Demand BGP Diversion</h2>
+        <p>There are two standard ways operators wire Spillway into a network. Spillway supports both out of the box without changing a single rule:</p>
+
+        <div class="diagram-box">
+          <div class="diagram-box-head">
+            <span>SCRUBBING TOPOLOGY · DIRTY INGRESS &rarr; SPILLWAY &rarr; CLEAN EGRESS</span>
+            <span>L2 BRIDGED OR L3 ROUTED / BGP DIVERSION</span>
+          </div>
+          <div class="diagram-box-body">
+            <svg viewBox="0 0 760 230" role="img" aria-label="Network topology showing Internet transit feeding Edge Routers which divert dirty traffic via BGP or L2 cross-connect into Spillway, dropping attack traffic and returning clean traffic via clean VLAN or GRE tunnel to origin servers">
+              <!-- Internet -->
+              <rect x="14" y="72" width="122" height="62" rx="3" fill="#173157" stroke="#476691" stroke-width="1.5"/>
+              <text x="28" y="99" fill="#ffffff" font-family="Archivo, sans-serif" font-size="13" font-weight="700">Transit / IXP</text>
+              <text x="28" y="117" fill="#afc2dc" font-family="Chivo Mono, monospace" font-size="10">Dirty + Clean</text>
+
+              <!-- Edge Router -->
+              <rect x="178" y="72" width="136" height="62" rx="3" fill="#102340" stroke="#f0b429" stroke-width="1.5"/>
+              <text x="192" y="98" fill="#f0b429" font-family="Archivo, sans-serif" font-size="13" font-weight="700">Edge Router</text>
+              <text x="192" y="116" fill="#e6edf7" font-family="Chivo Mono, monospace" font-size="10">BGP / FlowSpec</text>
+
+              <!-- Spillway Box -->
+              <rect x="364" y="42" width="176" height="106" rx="3" fill="#173157" stroke="#f0b429" stroke-width="2"/>
+              <text x="380" y="68" fill="#f0b429" font-family="Archivo, sans-serif" font-size="14" font-weight="800">SPILLWAY NODE</text>
+              <text x="380" y="88" fill="#ffffff" font-family="Chivo Mono, monospace" font-size="10.5">VPP TupleMerge</text>
+              <text x="380" y="105" fill="#e6edf7" font-family="Chivo Mono, monospace" font-size="10">SYN / DNS / UDP Scrub</text>
+              <text x="380" y="122" fill="#afc2dc" font-family="Chivo Mono, monospace" font-size="10">GoBGP + Web UI</text>
+
+              <!-- Drop Siding -->
+              <rect x="364" y="176" width="176" height="40" rx="3" fill="#320e12" stroke="#c82829" stroke-width="1.5"/>
+              <text x="380" y="200" fill="#fecaca" font-family="Chivo Mono, monospace" font-size="11" font-weight="700">DROP + PSAMPLE TAP</text>
+
+              <!-- Origin / Clean Core -->
+              <rect x="596" y="72" width="150" height="62" rx="3" fill="#0d2b22" stroke="#157347" stroke-width="1.5"/>
+              <text x="610" y="98" fill="#a7f3d0" font-family="Archivo, sans-serif" font-size="13" font-weight="700">Clean Core / VIPs</text>
+              <text x="610" y="116" fill="#6ee7b7" font-family="Chivo Mono, monospace" font-size="10">Clean VLAN / GRE</text>
+
+              <!-- Arrows -->
+              <line x1="136" y1="103" x2="178" y2="103" stroke="#afc2dc" stroke-width="2.5"/>
+              <line x1="314" y1="92" x2="364" y2="92" stroke="#f0b429" stroke-width="2.5"/>
+              <text x="318" y="82" fill="#f0b429" font-family="Chivo Mono, monospace" font-size="9.5">Dirty In</text>
+
+              <line x1="452" y1="148" x2="452" y2="176" stroke="#c82829" stroke-width="2.5"/>
+              <text x="460" y="167" fill="#ff8b8b" font-family="Chivo Mono, monospace" font-size="9.5">Mitigated</text>
+
+              <line x1="540" y1="103" x2="596" y2="103" stroke="#34d399" stroke-width="2.5"/>
+              <text x="544" y="93" fill="#6ee7b7" font-family="Chivo Mono, monospace" font-size="9.5">Clean Out</text>
+
+              <!-- BGP Control Plane Dotted Line -->
+              <path d="M 246 72 L 246 22 L 452 22 L 452 42" fill="none" stroke="#60a5fa" stroke-width="1.5" stroke-dasharray="5 4"/>
+              <text x="278" y="15" fill="#93c5fd" font-family="Chivo Mono, monospace" font-size="9.5">GoBGP TCP/179 (Unicast Divert &amp; RFC 8955/8956 FlowSpec)</text>
+            </svg>
+          </div>
+        </div>
+
+        <h3>1. Always-On Inline (Bump-in-the-Wire or Routed Edge)</h3>
+        <p>Every packet entering your network passes continuously through Spillway—either as an <strong>L2 bridged cross-connect</strong> (transparent bump-in-the-wire with zero IP renumbering needed) or as an <strong>L3 routed hop</strong>. Because Spillway attaches to both <code>l2-input-ip4/6</code> and <code>ip4/6-unicast</code> from one datapath, switching a port between bridged and routed requires zero plugin reconfiguration.</p>
+        <ul>
+          <li><strong>Best for:</strong> Dedicated servers, colocation racks, game/VoIP hosts, or smaller ASNs up to 100–400 Gbps that want zero-second mitigation latency with no BGP convergence delay.</li>
+        </ul>
+
+        <h3>2. On-Demand BGP Unicast Diversion (Scrubbing Center)</h3>
+        <p>During quiet periods, traffic bypasses the scrubber directly from your edge routers to your servers. When a detector (FastNetMon, sFlow/NetFlow, or Spillway's own VIP anomaly engine) sees an attack against <code>198.51.100.10/32</code>, <strong>GoBGP announces a more-specific <code>/32</code> (or <code>/24</code>) route</strong> to your internal core/edge routers with a next-hop pointing at Spillway's <strong>Dirty Ingress</strong> interface.</p>
+        <p>Spillway scrubs the traffic and sends clean packets out its <strong>Clean Egress</strong> interface—either via a dedicated clean VRF/VLAN (avoiding routing loops back to the dirty VRF) or encapsulated over a <strong>GRE / IPIP / VXLAN tunnel</strong> straight to the origin router.</p>
+
+        <div class="callout callout-warn">
+          <div class="callout-head">
+            <span class="stamp stamp-ochre">CRITICAL ROUTING RULE</span>
+            <span>Preventing routing loops on clean egress</span>
+          </div>
+          <p>When you divert a <code>/32</code> via BGP to a scrubber, your edge router now thinks Spillway is the next-hop for that <code>/32</code>. If Spillway sends clean traffic back to that same routing table, it will loop. Always separate <strong>Dirty Ingress</strong> and <strong>Clean Egress</strong> using either (a) a separate clean VRF/VLAN pointing directly to your distribution switch, (b) a GRE/IPIP tunnel to the destination router, or (c) Policy-Based Routing (PBR) on the clean port.</p>
+        </div>
+
+        <h2 id="rtbh-vs-flowspec">RTBH vs BGP FlowSpec vs Inline Scrubbing</h2>
+        <p>Operators have three tools in the BGP mitigation toolbox. Spillway lets you combine all of them from one control plane:</p>
+        <div class="table-scroll">
+          <table class="doc-table">
+            <thead>
+              <tr>
+                <th>Technique</th>
+                <th>How It Works</th>
+                <th>Pros &amp; Trade-Offs</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td><strong>RTBH (Remote Triggered Black Hole)</strong></td>
+                <td>Announce attacked <code>/32</code> to upstream transit with blackhole community (e.g. <code>65001:666</code>). Upstream drops <em>all</em> traffic to that IP.</td>
+                <td>Saves the rest of your network when an attack exceeds your total uplink capacity, but takes the victim IP 100% offline.</td>
+              </tr>
+              <tr>
+                <td><strong>BGP FlowSpec (RFC 8955 / 8956)</strong></td>
+                <td>Distribute granular L3/L4 filter rules (prefix + protocol + ports + TCP flags + length + action) over BGP to routers and scrubbers.</td>
+                <td>Surgical dropping or policing upstream before links saturate. Hardware router TCAMs hold limited FlowSpec entries; Spillway enforces <strong>1,000,000+ rules in VPP</strong>.</td>
+              </tr>
+              <tr>
+                <td><strong>Inline Active Scrubbing (Spillway)</strong></td>
+                <td>Inspect payloads, match bit/byte offsets, enforce per-source fair-share rate limits, and run stateless SYN/DNS/UDP challenges.</td>
+                <td>Keeps the victim IP <strong>online</strong> during sophisticated floods that router ACLs and standard FlowSpec cannot distinguish from real users.</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+
+        <h2 id="asymmetric-note">Asymmetric vs Symmetric traffic paths</h2>
+        <p>In real multi-homed BGP networks, inbound traffic (Client &rarr; Server) often passes through your scrubber while outbound return traffic (Server &rarr; Client) leaves directly through your normal transit routers. This is called <strong>asymmetric scrubbing</strong>.</p>
+        <p>Every feature in Spillway's data plane is intentionally engineered to work <strong>100% asymmetrically</strong>:</p>
+        <ul>
+          <li><strong>FlowSpec rules, offsets, IP sets, and policers</strong> only need to inspect ingress packets.</li>
+          <li><strong>Stateless TCP SYN Cookies</strong> generate the SYN-ACK directly from the scrubber's RX interface, verify the client's ACK cryptographically, cache the verified source IP, and let subsequent packets flow cleanly without ever needing to see server-to-client return packets.</li>
+          <li><strong>DNS TC=1 and UDP First-Packet Knock</strong> similarly operate purely on ingress packets without requiring symmetric return visibility.</li>
+        </ul>
+
+        <h2 id="safe-operations">Operational safety: Shadow Mode, Pre-Drop Sampling &amp; Snapshots</h2>
+        <p>Under a live attack, a typo in a drop rule can cause a self-inflicted outage worse than the DDoS itself. Spillway gives operators four guardrails built directly into the workflow:</p>
+        <ol>
+          <li><strong>Shadow Mode (Dry-Run):</strong> Add <code>shadow</code> to any new rule to count exact packet/byte matches at line rate <em>without</em> dropping a single packet. Verify hit rates, then click <strong>Enforce</strong> when confident.</li>
+          <li><strong>Pre-Action <code>psample</code> Tapping:</strong> Attach <code>sample 1000</code> to a drop rule to mirror 1-in-1000 matched packets to Linux netlink <em>before</em> VPP discards them—so you can inspect dropped packets in <code>tcpdump</code>/Wireshark and prove zero false positives.</li>
+          <li><strong>Hitless Reordering:</strong> When you drag or edit a rule's precedence order, Spillway installs the updated rule <em>before</em> removing the old one via VPP's worker-barrier binary API so protection never blinks.</li>
+          <li><strong>1-Click Snapshots &amp; Auto-Expire TTL:</strong> Checkpoint your clean baseline before an incident, and set <code>ttl-sec 900</code> on emergency mitigations so temporary drops expire cleanly on their own.</li>
+        </ol>
+
+        <nav class="docs-pager" aria-label="Chapter pagination">
+          <a class="pager-link" href="index.html">
+            <span class="pager-dir">&larr; Previous</span>
+            <span class="pager-title">00 · Documentation Hub</span>
+          </a>
+          <a class="pager-link next" href="quickstart.html">
+            <span class="pager-dir">Next &rarr;</span>
+            <span class="pager-title">02 · Quickstarts &amp; Deploy</span>
+          </a>
+        </nav>
+      </article>
+    </main>
+
+    <aside class="docs-toc" aria-label="On this page">
+      <div class="toc-heading">On this page</div>
+      <ul class="toc-list">
+        <li><a href="#what-is-scrubbing">What is DDoS scrubbing?</a></li>
+        <li><a href="#why-firewalls-fail">Why firewalls fail at 100G</a></li>
+        <li><a href="#attack-taxonomy">Anatomy of real attacks</a></li>
+        <li><a href="#scrubbing-topologies">Inline vs BGP diversion</a></li>
+        <li><a href="#rtbh-vs-flowspec">RTBH vs FlowSpec vs Scrubbing</a></li>
+        <li><a href="#asymmetric-note">Asymmetric traffic paths</a></li>
+        <li><a href="#safe-operations">Operational safety guardrails</a></li>
+      </ul>
+    </aside>
+  </div>
+
+  <footer class="site-footer site-footer-compact">
+    <div class="container">
+      <div class="footer-compact-inner">
+        <span>Spillway Documentation · Apache License 2.0</span>
+        <span class="mono">spillway.henrynetworks.com</span>
+      </div>
+    </div>
+  </footer>
+
+  <script type="module" src="../assets/js/site.js"></script>
+</body>
+</html>

@@ -1,0 +1,250 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Documentation — Spillway VPP DDoS Scrubber</title>
+  <meta name="description" content="Complete Spillway documentation: DDoS scrubbing fundamentals, 60-second quickstarts, FD.io VPP TupleMerge architecture, RFC 8955/8956 FlowSpec rules, active L4 scrubbing, GoBGP automation, and 100 GbE tuning.">
+  <link rel="icon" type="image/svg+xml" href="../favicon.svg">
+  <link rel="stylesheet" href="../assets/css/tokens.css">
+  <link rel="stylesheet" href="../assets/css/site.css">
+  <link rel="stylesheet" href="../assets/css/docs.css">
+</head>
+<body>
+  <a class="skip-link" href="#main-content">Skip to main content</a>
+
+  <header class="site-header">
+    <div class="container header-inner">
+      <a class="brand-mark" href="../index.html" aria-label="Spillway home">
+        <span class="brand-emblem" aria-hidden="true">
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="square">
+            <path d="M2 8h20" stroke="#ffffff"/><path d="M9 8l5 9h8" stroke="#c82829"/><circle cx="9" cy="8" r="2.2" fill="#f0b429" stroke="none"/>
+          </svg>
+        </span>
+        <span class="brand-word">Spillway</span>
+        <span class="brand-tag">Docs</span>
+      </a>
+      <nav id="site-nav" class="site-nav" aria-label="Primary navigation">
+        <a href="../index.html">Overview</a>
+        <a href="ddos-scrubbing-101.html">DDoS Scrubbing 101</a>
+        <a href="quickstart.html">Quickstart</a>
+        <a href="index.html" aria-current="page">Documentation</a>
+        <a href="reference.html">CLI &amp; Tuning</a>
+      </nav>
+      <div class="header-actions">
+        <a class="btn btn-outline-light btn-sm" href="https://github.com/metajar/spillway" target="_blank" rel="noopener">GitHub</a>
+        <a class="btn btn-signal btn-sm" href="quickstart.html">Run in 60s</a>
+        <button id="nav-toggle" class="nav-toggle" type="button" aria-label="Toggle navigation" aria-expanded="false" aria-controls="site-nav">
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="square">
+            <line x1="3" y1="6" x2="21" y2="6"/><line x1="3" y1="12" x2="21" y2="12"/><line x1="3" y1="18" x2="21" y2="18"/>
+          </svg>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <div class="docs-mobile-bar">
+    <strong style="font-family:var(--font-display); font-size:0.9rem;">Documentation Navigation</strong>
+    <button type="button" id="docs-sidebar-toggle" class="btn btn-outline-dark btn-sm" aria-expanded="false" aria-controls="docs-sidebar">Menu</button>
+  </div>
+
+  <div class="docs-shell">
+    <aside id="docs-sidebar" class="docs-sidebar" aria-label="Documentation chapters">
+      <div class="docs-search-wrap">
+        <label for="docs-search" class="sr-only">Filter documentation pages</label>
+        <input id="docs-search" class="docs-search" type="search" placeholder="Filter chapters…">
+      </div>
+      <div class="docs-nav-group">
+        <div class="docs-nav-title">Getting Started</div>
+        <ul class="docs-nav-list">
+          <li><a href="index.html" aria-current="page"><span class="nav-code">00</span> Documentation Hub</a></li>
+          <li><a href="ddos-scrubbing-101.html"><span class="nav-code">01</span> DDoS Scrubbing 101</a></li>
+          <li><a href="quickstart.html"><span class="nav-code">02</span> Quickstarts &amp; Deploy</a></li>
+        </ul>
+      </div>
+      <div class="docs-nav-group">
+        <div class="docs-nav-title">Data Plane &amp; Mitigation</div>
+        <ul class="docs-nav-list">
+          <li><a href="architecture.html"><span class="nav-code">03</span> VPP &amp; TupleMerge</a></li>
+          <li><a href="flowspec-and-rules.html"><span class="nav-code">04</span> Rules, Offsets &amp; IP Sets</a></li>
+          <li><a href="active-scrubbing.html"><span class="nav-code">05</span> Active Scrub &amp; Packet Lab</a></li>
+        </ul>
+      </div>
+      <div class="docs-nav-group">
+        <div class="docs-nav-title">Automation &amp; Reference</div>
+        <ul class="docs-nav-list">
+          <li><a href="gobgp-and-automation.html"><span class="nav-code">06</span> GoBGP, VIPs &amp; Fleet</a></li>
+          <li><a href="reference.html"><span class="nav-code">07</span> CLI, API &amp; 100G Tuning</a></li>
+        </ul>
+      </div>
+    </aside>
+
+    <main id="main-content" class="docs-main">
+      <article class="docs-article">
+        <nav class="docs-breadcrumb" aria-label="Breadcrumb">
+          <a href="../index.html">Spillway</a>
+          <span>/</span>
+          <span>Documentation</span>
+        </nav>
+
+        <header class="docs-header">
+          <h1>Spillway Documentation Hub</h1>
+          <p class="docs-lead">Everything you need to understand how carrier-grade DDoS scrubbing works—and how to build, deploy, tune, and operate Spillway from a laptop simulator up to 100 GbE bare metal.</p>
+          <div class="docs-meta-row">
+            <span class="stamp stamp-navy">Spillway v2.0.0</span>
+            <span class="stamp stamp-blue">FD.io VPP 25.10 / 26.06</span>
+            <span class="stamp stamp-ochre">GoBGP v4.12.0</span>
+            <span class="stamp stamp-clean">Apache 2.0</span>
+          </div>
+        </header>
+
+        <h2 id="choose-track">Choose your starting track</h2>
+        <p>Whether you are setting up your very first DDoS scrubbing box or migrating an existing network away from expensive hardware appliances, pick the route that matches where you are right now:</p>
+
+        <ol class="learning-list" style="margin: 20px 0 28px;">
+          <li class="learning-item">
+            <a class="learning-link" href="ddos-scrubbing-101.html">
+              <span class="learning-track">DOC 01</span>
+              <div>
+                <h3>New to DDoS Scrubbing? Start with Scrubbing 101</h3>
+                <p>Volumetric &amp; protocol attacks, why kernel firewalls drop packets at 100G, dirty-in/clean-out topologies, BGP unicast diversion vs RTBH vs FlowSpec, and L2 vs L3 scrubbing.</p>
+              </div>
+              <span class="learning-arrow">&rarr;</span>
+            </a>
+          </li>
+          <li class="learning-item">
+            <a class="learning-link" href="quickstart.html">
+              <span class="learning-track">DOC 02</span>
+              <div>
+                <h3>Want Spillway running in 60 seconds? Open Quickstarts</h3>
+                <p>Try the zero-dependency simulator in 15s, launch VPP + GoBGP + Web UI via Docker Compose, or compile <code>fastacl_plugin.so</code> against VPP 25.10 / 26.06.</p>
+              </div>
+              <span class="learning-arrow">&rarr;</span>
+            </a>
+          </li>
+          <li class="learning-item">
+            <a class="learning-link" href="architecture.html">
+              <span class="learning-track">DOC 03</span>
+              <div>
+                <h3>Understand the 100 Gbps Data Plane (VPP &amp; TupleMerge)</h3>
+                <p>Feature-arc placement, Tuple Space Search vs TupleMerge relaxation, compact 8B/16B bihash keys, statseg telemetry, and worker-safe binary API semantics.</p>
+              </div>
+              <span class="learning-arrow">&rarr;</span>
+            </a>
+          </li>
+          <li class="learning-item">
+            <a class="learning-link" href="flowspec-and-rules.html">
+              <span class="learning-track">DOC 04</span>
+              <div>
+                <h3>Author Rules, Bit/Byte Offsets, IP Sets &amp; Feeds</h3>
+                <p>All 12 RFC 8955/8956 match types, L3/L4/Payload offsets, negation, shadow dry-run, TTL auto-expiry, Spamhaus/FireHOL feeds, and the 17 built-in templates.</p>
+              </div>
+              <span class="learning-arrow">&rarr;</span>
+            </a>
+          </li>
+          <li class="learning-item">
+            <a class="learning-link" href="active-scrubbing.html">
+              <span class="learning-track">DOC 05</span>
+              <div>
+                <h3>Active L4 Scrubbing, Tunnel Peeling &amp; Packet Lab</h3>
+                <p>Stateless SYN cookies, DNS TC=1 challenge, UDP first-packet knock, IPIP/GRE/VXLAN decapsulation, DPDK <code>rte_flow</code> offload, and Auto-Signature hex diffing.</p>
+              </div>
+              <span class="learning-arrow">&rarr;</span>
+            </a>
+          </li>
+          <li class="learning-item">
+            <a class="learning-link" href="gobgp-and-automation.html">
+              <span class="learning-track">DOC 06</span>
+              <div>
+                <h3>GoBGP, Autonomous VIP Mitigation &amp; Fleet Operations</h3>
+                <p>Configure per-VIP anomaly thresholds, announce BGP diversion and FlowSpec to peers, pull upstream FlowSpec into VPP, manage snapshots, cluster sync, RBAC, and Prometheus.</p>
+              </div>
+              <span class="learning-arrow">&rarr;</span>
+            </a>
+          </li>
+          <li class="learning-item">
+            <a class="learning-link" href="reference.html">
+              <span class="learning-track">DOC 07</span>
+              <div>
+                <h3>Complete CLI, Binary/REST API &amp; 100 GbE Tuning</h3>
+                <p>Every VPP CLI command, REST API route, Web UI environment variable, and the hardware-tested 32-worker ConnectX-7 1M-rule <code>startup.conf</code>.</p>
+              </div>
+              <span class="learning-arrow">&rarr;</span>
+            </a>
+          </li>
+        </ol>
+
+        <h2 id="system-overview">What Spillway includes out of the box</h2>
+        <p>Spillway is composed of three tightly integrated components that can run together in one container or be split across bare-metal VPP hosts and a dedicated management plane:</p>
+
+        <div class="table-scroll">
+          <table class="doc-table">
+            <thead>
+              <tr>
+                <th>Component</th>
+                <th>Implementation</th>
+                <th>Responsibility</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td><strong>Data Plane Plugin</strong><br><code>fastacl_plugin.so</code></td>
+                <td>C (FD.io VPP feature-arc node, multi-arch SIMD)</td>
+                <td>Line-rate RFC 8955/8956 + v2 offset/ipset/negation classification, TupleMerge bihash, token-bucket &amp; per-src policing, stateless SYN/DNS/UDP challenges, tunnel decap, <code>psample</code> mirror, statseg counters.</td>
+              </tr>
+              <tr>
+                <td><strong>Control Plane &amp; Web UI</strong><br><code>python3 -m webui</code></td>
+                <td>Python 3 stdlib + <code>vpp_papi</code> + SQLite</td>
+                <td>Zero-dependency browser console (6 views), hitless add-before-delete rule edits, Packet Lab &amp; Auto-Signature Finder, per-VIP anomaly engine, threat feed sync, snapshots, cluster fleet sync, RBAC, Prometheus <code>/metrics</code>.</td>
+              </tr>
+              <tr>
+                <td><strong>BGP Routing Daemon</strong><br><code>gobgpd</code> v4.12.0</td>
+                <td>GoBGP (managed or external gRPC on <code>:50051</code>)</td>
+                <td>Peering over TCP/179 with core &amp; transit routers for on-demand unicast diversion (<code>/32</code>, <code>/24</code>) and bidirectional RFC 8955/8956 BGP FlowSpec announcement and ingestion.</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+
+        <div class="callout callout-info">
+          <div class="callout-head">
+            <span class="stamp stamp-blue">COMPATIBILITY NOTE</span>
+            <span>Why the VPP plugin is named <code>fastacl_plugin.so</code></span>
+          </div>
+          <p>Spillway is built on the Apache 2.0 <code>fastacl</code> primitives from FastACL — Community Edition. For seamless drop-in compatibility with existing VPP configurations, automation scripts, and stat-segment collectors, Spillway intentionally preserves the <code>fastacl_plugin.so</code> filename, <code>fastacl</code> CLI commands, binary API message names, statseg paths (<code>/fastacl/rule</code>), and startup configuration stanza.</p>
+        </div>
+
+        <nav class="docs-pager" aria-label="Chapter pagination">
+          <a class="pager-link" href="../index.html">
+            <span class="pager-dir">&larr; Home</span>
+            <span class="pager-title">Spillway Overview</span>
+          </a>
+          <a class="pager-link next" href="ddos-scrubbing-101.html">
+            <span class="pager-dir">Next &rarr;</span>
+            <span class="pager-title">01 · DDoS Scrubbing 101</span>
+          </a>
+        </nav>
+      </article>
+    </main>
+
+    <aside class="docs-toc" aria-label="On this page">
+      <div class="toc-heading">On this page</div>
+      <ul class="toc-list">
+        <li><a href="#choose-track">Choose your starting track</a></li>
+        <li><a href="#system-overview">What Spillway includes</a></li>
+      </ul>
+    </aside>
+  </div>
+
+  <footer class="site-footer site-footer-compact">
+    <div class="container">
+      <div class="footer-compact-inner">
+        <span>Spillway Documentation · Apache License 2.0</span>
+        <span class="mono">spillway.henrynetworks.com</span>
+      </div>
+    </div>
+  </footer>
+
+  <script type="module" src="../assets/js/site.js"></script>
+</body>
+</html>

@@ -1,0 +1,274 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>CLI, REST API &amp; 100 GbE Tuning Reference: Spillway Documentation</title>
+  <meta name="description" content="Complete Spillway reference: VPP CLI commands, REST API v2.0.0 routes, Web UI CLI flags and environment variables, and hardware-validated 100 GbE 32-worker ConnectX-7 VPP tuning.">
+  <link rel="icon" type="image/svg+xml" href="../favicon.svg">
+  <link rel="stylesheet" href="../assets/css/tokens.css">
+  <link rel="stylesheet" href="../assets/css/site.css">
+  <link rel="stylesheet" href="../assets/css/docs.css">
+</head>
+<body>
+  <a class="skip-link" href="#main-content">Skip to main content</a>
+
+  <header class="site-header">
+    <div class="container header-inner">
+      <a class="brand-mark" href="../index.html" aria-label="Spillway home">
+        <span class="brand-emblem" aria-hidden="true">
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="square">
+            <path d="M2 8h20" stroke="#ffffff"/><path d="M9 8l5 9h8" stroke="#c82829"/><circle cx="9" cy="8" r="2.2" fill="#f0b429" stroke="none"/>
+          </svg>
+        </span>
+        <span class="brand-word">Spillway</span>
+        <span class="brand-tag">Docs</span>
+      </a>
+      <nav id="site-nav" class="site-nav" aria-label="Primary navigation">
+        <a href="../index.html">Overview</a>
+        <a href="ddos-scrubbing-101.html">DDoS Scrubbing 101</a>
+        <a href="quickstart.html">Quickstart</a>
+        <a href="index.html">Documentation</a>
+        <a href="reference.html" aria-current="page">CLI &amp; Tuning</a>
+      </nav>
+      <div class="header-actions">
+        <a class="btn btn-outline-light btn-sm" href="https://github.com/metajar/spillway" target="_blank" rel="noopener">GitHub</a>
+        <a class="btn btn-signal btn-sm" href="quickstart.html">Run in 60s</a>
+        <button id="nav-toggle" class="nav-toggle" type="button" aria-label="Toggle navigation" aria-expanded="false" aria-controls="site-nav">
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="square">
+            <line x1="3" y1="6" x2="21" y2="6"/><line x1="3" y1="12" x2="21" y2="12"/><line x1="3" y1="18" x2="21" y2="18"/>
+          </svg>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <div class="docs-mobile-bar">
+    <strong style="font-family:var(--font-display); font-size:0.9rem;">07 · CLI, API &amp; 100G Tuning</strong>
+    <button type="button" id="docs-sidebar-toggle" class="btn btn-outline-dark btn-sm" aria-expanded="false" aria-controls="docs-sidebar">Menu</button>
+  </div>
+
+  <div class="docs-shell">
+    <aside id="docs-sidebar" class="docs-sidebar" aria-label="Documentation chapters">
+      <div class="docs-search-wrap">
+        <label for="docs-search" class="sr-only">Filter documentation pages</label>
+        <input id="docs-search" class="docs-search" type="search" placeholder="Filter chapters…">
+      </div>
+      <div class="docs-nav-group">
+        <div class="docs-nav-title">Getting Started</div>
+        <ul class="docs-nav-list">
+          <li><a href="index.html"><span class="nav-code">00</span> Documentation Hub</a></li>
+          <li><a href="ddos-scrubbing-101.html"><span class="nav-code">01</span> DDoS Scrubbing 101</a></li>
+          <li><a href="quickstart.html"><span class="nav-code">02</span> Quickstarts &amp; Deploy</a></li>
+        </ul>
+      </div>
+      <div class="docs-nav-group">
+        <div class="docs-nav-title">Data Plane &amp; Mitigation</div>
+        <ul class="docs-nav-list">
+          <li><a href="architecture.html"><span class="nav-code">03</span> VPP &amp; TupleMerge</a></li>
+          <li><a href="flowspec-and-rules.html"><span class="nav-code">04</span> Rules, Offsets &amp; IP Sets</a></li>
+          <li><a href="active-scrubbing.html"><span class="nav-code">05</span> Active Scrub &amp; Packet Lab</a></li>
+        </ul>
+      </div>
+      <div class="docs-nav-group">
+        <div class="docs-nav-title">Automation &amp; Reference</div>
+        <ul class="docs-nav-list">
+          <li><a href="gobgp-and-automation.html"><span class="nav-code">06</span> GoBGP, VIPs &amp; Fleet</a></li>
+          <li><a href="reference.html" aria-current="page"><span class="nav-code">07</span> CLI, API &amp; 100G Tuning</a></li>
+        </ul>
+      </div>
+    </aside>
+
+    <main id="main-content" class="docs-main">
+      <article class="docs-article">
+        <nav class="docs-breadcrumb" aria-label="Breadcrumb">
+          <a href="../index.html">Spillway</a>
+          <span>/</span>
+          <a href="index.html">Docs</a>
+          <span>/</span>
+          <span>CLI, API &amp; 100 GbE Tuning</span>
+        </nav>
+
+        <header class="docs-header">
+          <h1>CLI, REST API &amp; 100 GbE Tuning Reference</h1>
+          <p class="docs-lead">Quick lookup for every VPP CLI command, Web UI flag, environment variable, REST API v2.0.0 endpoint, and the exact hardware parameters needed to sustain 100 Gbps at 1,000,000 rules.</p>
+          <div class="docs-meta-row">
+            <span class="stamp stamp-navy">API v2.0.0</span>
+            <span class="stamp stamp-ochre">100 GbE Tuning</span>
+            <span class="stamp stamp-blue">vppctl / REST</span>
+          </div>
+        </header>
+
+        <h2 id="tuning-100g">100 GbE Bare-Metal Tuning (1M Rules · 32 Workers)</h2>
+        <p>The configuration outside the <code>fastacl {}</code> stanza matters just as much as the classifier settings. Below is the exact <code>/etc/vpp/startup.conf</code> validated in the hardware lab on a 32-worker NVIDIA ConnectX-7 box carrying one million rules at 100 GbE:</p>
+
+        <div class="code-frame">
+          <div class="code-frame-head">
+            <span>/etc/vpp/startup.conf: Production 100 GbE Profile</span>
+            <button type="button" class="copy-btn" data-copy="#ref-startup">Copy</button>
+          </div>
+          <pre id="ref-startup">plugins {
+  path /opt/spillway/lib/vpp_plugins
+  plugin fastacl_plugin.so { enable }
+}
+
+fastacl {
+  tss-bihash-buckets 1048576
+  # tuple-merge is ON by default; set "tuple-merge off" for plain TSS
+}
+
+memory  { main-heap-size 12G  main-heap-page-size 2M }
+statseg { size 12G }
+buffers { buffers-per-numa 2097152 }
+cpu     { main-core 0  corelist-workers 1-31 }
+
+dpdk {
+  no-multi-seg
+  no-tx-checksum-offload
+  dev 0000:81:00.0 {
+    num-rx-queues 32  num-tx-queues 32
+    num-rx-desc 4096  num-tx-desc 4096
+    rss { ipv4 ipv6 l3-src-only }
+  }
+}</pre>
+        </div>
+
+        <h3>Critical Hardware Sizing Rules</h3>
+        <ul>
+          <li><strong><code>num-rx-desc 4096</code> (not 8192):</strong> Oversized RX rings evict the TupleMerge hash tables from last-level cache, turning per-rule counter writes into cache misses. <code>4096</code> measures an order of magnitude less ingress loss than <code>8192</code> at one million rules.</li>
+          <li><strong><code>statseg size</code>:</strong> Must cover per-rule counters: <code>rules &times; (workers + 1) &times; 16</code> bytes.</li>
+          <li><strong><code>main-heap-size</code> + 2M pages:</strong> Every tuple's bihash allocates from VPP's main heap (<code>BIHASH_USE_HEAP</code>; legacy <code>tss-bihash-memory-mb</code> is ignored). Use 2 MB heap pages to prevent 4 KB TLB thrashing.</li>
+          <li><strong><code>rss { ipv4 ipv6 }</code>:</strong> Mandatory for dual-stack scrubbers. Omitting <code>ipv6</code> causes the NIC to hash all IPv6 traffic onto a single queue and single worker core.</li>
+          <li><strong>Linux kernel hygiene:</strong> Pin workers to isolated cores (<code>isolcpus</code>, <code>nohz_full</code>, <code>rcu_nocbs</code>), match RX queues 1:1 with worker cores, and limit deep CPU C-states (<code>intel_idle.max_cstate=0</code> / <code>processor.max_cstate=1</code>).</li>
+        </ul>
+
+        <h2 id="vpp-cli">VPP CLI Command Reference</h2>
+        <div class="table-scroll">
+          <table class="doc-table">
+            <thead>
+              <tr>
+                <th>Command</th>
+                <th>Purpose</th>
+                <th>Worker Safe?</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr><td><code>set interface fastacl &lt;if&gt; [enable|disable]</code></td><td>Arm/disarm Spillway on L3 and L2 feature arcs for an interface.</td><td>Use API in prod</td></tr>
+              <tr><td><code>fastacl rule add order &lt;N&gt; ... action &lt;act&gt;</code></td><td>Add a FlowSpec / v2 rule (debug/lab convenience).</td><td>Use API in prod</td></tr>
+              <tr><td><code>fastacl rule del &lt;idx|all&gt;</code></td><td>Delete one rule by index or flush all rules.</td><td>Use API in prod</td></tr>
+              <tr><td><code>fastacl ipset &lt;create|del|add|clear&gt; ...</code></td><td>Manage named IPv4/IPv6 prefix sets.</td><td>Use API in prod</td></tr>
+              <tr><td><code>fastacl scrub ...</code></td><td>Configure SYN cookies, DNS TC=1, UDP knock, tunnel decap.</td><td>Use API in prod</td></tr>
+              <tr><td><code>fastacl per-rule-stats [enable|disable]</code></td><td>Toggle exact per-rule counter writes (aggregate always stays exact).</td><td>Read/Toggle</td></tr>
+              <tr><td><code>fastacl psample [enable|disable]</code></td><td>Enable or disable Linux kernel <code>psample</code> netlink delivery.</td><td>Read/Toggle</td></tr>
+              <tr><td><code>show fastacl rules</code></td><td>List active rules sorted by exact precedence with counters.</td><td><strong>Yes (RO)</strong></td></tr>
+              <tr><td><code>show fastacl tuples</code></td><td>Inspect active mask shapes, key widths, chains, and deepest walk.</td><td><strong>Yes (RO)</strong></td></tr>
+              <tr><td><code>show fastacl aggregate-counters</code></td><td>Report total processed/dropped packets, bytes, pps, L3/L1 bps, scrub hits.</td><td><strong>Yes (RO)</strong></td></tr>
+              <tr><td><code>show fastacl interface</code> / <code>ipsets</code> / <code>sampling</code></td><td>Inspect armed interfaces, IP sets, and psample status.</td><td><strong>Yes (RO)</strong></td></tr>
+              <tr><td><code>clear fastacl counters</code></td><td>Reset aggregate and per-rule counters to zero.</td><td>Safe</td></tr>
+            </tbody>
+          </table>
+        </div>
+
+        <h2 id="webui-config">Web UI CLI Flags &amp; Environment Variables</h2>
+        <div class="table-scroll">
+          <table class="doc-table">
+            <thead>
+              <tr>
+                <th>CLI Flag</th>
+                <th>Environment Variable</th>
+                <th>Default</th>
+                <th>Description</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr><td><code>--host</code> / <code>--port</code></td><td><code>FASTACL_UI_HOST</code> / <code>PORT</code></td><td><code>0.0.0.0:8080</code></td><td>Listen address (<code>::</code> for dual-stack) and HTTP port.</td></tr>
+              <tr><td><code>--backend</code></td><td><code>FASTACL_UI_BACKEND</code></td><td><code>vpp</code></td><td><code>vpp</code> (live <code>vpp_papi</code>) or <code>mock</code> (in-memory simulator).</td></tr>
+              <tr><td><code>--demo</code></td><td>, </td><td><code>false</code></td><td>Seed realistic rules, VIP, GoBGP peers, feed, and live simulated traffic.</td></tr>
+              <tr><td><code>--api-socket</code></td><td><code>FASTACL_VPP_API_SOCKET</code></td><td><code>/run/vpp/api.sock</code></td><td>VPP binary API Unix domain socket.</td></tr>
+              <tr><td><code>--api-json</code></td><td><code>FASTACL_API_JSON</code></td><td>auto-discovered</td><td>Explicit path to compiled <code>fastacl.api.json</code>.</td></tr>
+              <tr><td><code>--user</code> / <code>--password-hash</code></td><td><code>FASTACL_UI_USER</code> / <code>PASS_HASH</code></td><td><code>admin</code></td><td>Admin login username and <code>scrypt$</code> hash (generate via <code>--hash-password</code>).</td></tr>
+              <tr><td><code>--secret</code> / <code>--secure-cookies</code></td><td><code>FASTACL_UI_SECRET</code> / <code>SECURE_COOKIES</code></td><td>random / <code>false</code></td><td>HMAC cookie signing secret and HTTPS <code>Secure</code> cookie attribute.</td></tr>
+              <tr><td><code>--db-path</code> / <code>--auto-restore</code></td><td><code>FASTACL_UI_DB</code> / <code>AUTO_RESTORE</code></td><td>in-memory / <code>false</code></td><td>SQLite state file for rules, snapshots, RBAC, audit, and boot auto-restore.</td></tr>
+              <tr><td><code>--gobgp-mode</code></td><td><code>FASTACL_GOBGP_MODE</code></td><td><code>auto</code></td><td><code>managed</code>, <code>live</code>, <code>mock</code>, or <code>auto</code>.</td></tr>
+              <tr><td><code>--gobgp-host</code> / <code>--gobgp-port</code></td><td><code>FASTACL_GOBGP_HOST</code> / <code>PORT</code></td><td><code>127.0.0.1:50051</code></td><td>GoBGP gRPC endpoint.</td></tr>
+              <tr><td><code>--gobgp-asn</code> / <code>--gobgp-router-id</code></td><td><code>FASTACL_GOBGP_ASN</code> / <code>ROUTER_ID</code></td><td><code>65001</code> / <code>192.0.2.1</code></td><td>Local BGP ASN and Router ID for managed <code>gobgpd</code>.</td></tr>
+            </tbody>
+          </table>
+        </div>
+
+        <h2 id="rest-api">REST API v2.0.0 Endpoints</h2>
+        <p>All <code>/api/*</code> endpoints (except <code>/api/health</code> and <code>/api/auth/login</code>) accept signed session cookies, <code>Authorization: Bearer &lt;token&gt;</code>, or HTTP Basic Auth:</p>
+
+        <div class="table-scroll">
+          <table class="doc-table">
+            <thead>
+              <tr>
+                <th>Domain</th>
+                <th>Endpoints</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td><strong>Rules &amp; Precedence</strong></td>
+                <td><code>GET/POST/DELETE /api/rules</code>, <code>PUT/DELETE /api/rules/:id</code>, <code>POST /api/rules/:id/enforce</code>, <code>POST /api/rules/batch</code>, <code>POST /api/rules/reorder</code>, <code>POST /api/rules/bulk-delete</code>, <code>POST /api/rules/parse-cli</code>, <code>POST /api/rules/import-cli</code>, <code>GET /api/rules/export</code>, <code>GET /api/templates</code></td>
+              </tr>
+              <tr>
+                <td><strong>Datapath &amp; Scrubbing</strong></td>
+                <td><code>GET /api/overview</code>, <code>GET /api/datapath</code>, <code>GET /api/interfaces</code>, <code>PUT /api/interfaces/:id</code>, <code>GET/PUT /api/scrub</code>, <code>GET /api/counters</code>, <code>POST /api/counters/clear</code></td>
+              </tr>
+              <tr>
+                <td><strong>IP Sets &amp; Feeds</strong></td>
+                <td><code>GET/POST /api/ipsets</code>, <code>DELETE /api/ipsets/:id</code>, <code>POST /api/ipsets/:id/entries</code>, <code>POST /api/ipsets/:id/clear</code>, <code>GET/POST /api/feeds</code>, <code>POST /api/feeds/:id/sync</code></td>
+              </tr>
+              <tr>
+                <td><strong>VIPs &amp; GoBGP</strong></td>
+                <td><code>GET/POST /api/vips</code>, <code>POST /api/anomaly/evaluate</code>, <code>GET /api/incidents</code>, <code>POST /api/incidents/:id/resolve</code>, <code>GET /api/bgp/status</code>, <code>GET/POST /api/bgp/peers</code>, <code>POST /api/bgp/divert</code>, <code>POST /api/bgp/flowspec/announce|withdraw|sync|ingest</code></td>
+              </tr>
+              <tr>
+                <td><strong>Lab &amp; Offload</strong></td>
+                <td><code>POST /api/playground/test</code>, <code>POST /api/signatures/analyze</code>, <code>GET /api/offload</code>, <code>POST /api/offload/:id/promote|demote</code></td>
+              </tr>
+              <tr>
+                <td><strong>Engine, Fleet &amp; Admin</strong></td>
+                <td><code>GET /api/engine</code>, <code>PUT /api/engine/rule-stats</code>, <code>PUT /api/engine/psample</code>, <code>GET /api/tuples</code>, <code>GET/POST /api/snapshots</code>, <code>POST /api/snapshots/:id/restore</code>, <code>GET/POST /api/cluster/nodes</code>, <code>POST /api/cluster/sync</code>, <code>GET/POST /api/users</code>, <code>GET/POST /api/tokens</code>, <code>GET /api/audit</code>, <code>GET /metrics</code></td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+
+        <nav class="docs-pager" aria-label="Chapter pagination">
+          <a class="pager-link" href="gobgp-and-automation.html">
+            <span class="pager-dir">&larr; Previous</span>
+            <span class="pager-title">06 · GoBGP, VIPs &amp; Fleet</span>
+          </a>
+          <a class="pager-link next" href="index.html">
+            <span class="pager-dir">Back to Hub &rarr;</span>
+            <span class="pager-title">00 · Documentation Index</span>
+          </a>
+        </nav>
+      </article>
+    </main>
+
+    <aside class="docs-toc" aria-label="On this page">
+      <div class="toc-heading">On this page</div>
+      <ul class="toc-list">
+        <li><a href="#tuning-100g">100 GbE Tuning</a></li>
+        <li><a href="#vpp-cli">VPP CLI Reference</a></li>
+        <li><a href="#webui-config">Web UI Flags &amp; Env</a></li>
+        <li><a href="#rest-api">REST API v2.0.0</a></li>
+      </ul>
+    </aside>
+  </div>
+
+  <footer class="site-footer site-footer-compact">
+    <div class="container">
+      <div class="footer-compact-inner">
+        <span>Spillway Documentation · Apache License 2.0</span>
+        <span class="mono">spillway.henrynetworks.com</span>
+      </div>
+    </div>
+  </footer>
+
+  <script type="module" src="../assets/js/site.js"></script>
+</body>
+</html>

@@ -1,0 +1,215 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Active Scrubbing, Tunnel Peeling &amp; Packet Lab — Spillway Documentation</title>
+  <meta name="description" content="Spillway's C data-plane active scrubbing engines (stateless TCP SYN cookies, DNS TC=1 challenge, UDP first-packet knock, IPIP/GRE/VXLAN tunnel peeling), Interactive Packet Lab, Auto-Signature Finder, and NIC rte_flow offload.">
+  <link rel="icon" type="image/svg+xml" href="../favicon.svg">
+  <link rel="stylesheet" href="../assets/css/tokens.css">
+  <link rel="stylesheet" href="../assets/css/site.css">
+  <link rel="stylesheet" href="../assets/css/docs.css">
+</head>
+<body>
+  <a class="skip-link" href="#main-content">Skip to main content</a>
+
+  <header class="site-header">
+    <div class="container header-inner">
+      <a class="brand-mark" href="../index.html" aria-label="Spillway home">
+        <span class="brand-emblem" aria-hidden="true">
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="square">
+            <path d="M2 8h20" stroke="#ffffff"/><path d="M9 8l5 9h8" stroke="#c82829"/><circle cx="9" cy="8" r="2.2" fill="#f0b429" stroke="none"/>
+          </svg>
+        </span>
+        <span class="brand-word">Spillway</span>
+        <span class="brand-tag">Docs</span>
+      </a>
+      <nav id="site-nav" class="site-nav" aria-label="Primary navigation">
+        <a href="../index.html">Overview</a>
+        <a href="ddos-scrubbing-101.html">DDoS Scrubbing 101</a>
+        <a href="quickstart.html">Quickstart</a>
+        <a href="index.html">Documentation</a>
+        <a href="reference.html">CLI &amp; Tuning</a>
+      </nav>
+      <div class="header-actions">
+        <a class="btn btn-outline-light btn-sm" href="https://github.com/metajar/spillway" target="_blank" rel="noopener">GitHub</a>
+        <a class="btn btn-signal btn-sm" href="quickstart.html">Run in 60s</a>
+        <button id="nav-toggle" class="nav-toggle" type="button" aria-label="Toggle navigation" aria-expanded="false" aria-controls="site-nav">
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="square">
+            <line x1="3" y1="6" x2="21" y2="6"/><line x1="3" y1="12" x2="21" y2="12"/><line x1="3" y1="18" x2="21" y2="18"/>
+          </svg>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <div class="docs-mobile-bar">
+    <strong style="font-family:var(--font-display); font-size:0.9rem;">05 · Active Scrub &amp; Packet Lab</strong>
+    <button type="button" id="docs-sidebar-toggle" class="btn btn-outline-dark btn-sm" aria-expanded="false" aria-controls="docs-sidebar">Menu</button>
+  </div>
+
+  <div class="docs-shell">
+    <aside id="docs-sidebar" class="docs-sidebar" aria-label="Documentation chapters">
+      <div class="docs-search-wrap">
+        <label for="docs-search" class="sr-only">Filter documentation pages</label>
+        <input id="docs-search" class="docs-search" type="search" placeholder="Filter chapters…">
+      </div>
+      <div class="docs-nav-group">
+        <div class="docs-nav-title">Getting Started</div>
+        <ul class="docs-nav-list">
+          <li><a href="index.html"><span class="nav-code">00</span> Documentation Hub</a></li>
+          <li><a href="ddos-scrubbing-101.html"><span class="nav-code">01</span> DDoS Scrubbing 101</a></li>
+          <li><a href="quickstart.html"><span class="nav-code">02</span> Quickstarts &amp; Deploy</a></li>
+        </ul>
+      </div>
+      <div class="docs-nav-group">
+        <div class="docs-nav-title">Data Plane &amp; Mitigation</div>
+        <ul class="docs-nav-list">
+          <li><a href="architecture.html"><span class="nav-code">03</span> VPP &amp; TupleMerge</a></li>
+          <li><a href="flowspec-and-rules.html"><span class="nav-code">04</span> Rules, Offsets &amp; IP Sets</a></li>
+          <li><a href="active-scrubbing.html" aria-current="page"><span class="nav-code">05</span> Active Scrub &amp; Packet Lab</a></li>
+        </ul>
+      </div>
+      <div class="docs-nav-group">
+        <div class="docs-nav-title">Automation &amp; Reference</div>
+        <ul class="docs-nav-list">
+          <li><a href="gobgp-and-automation.html"><span class="nav-code">06</span> GoBGP, VIPs &amp; Fleet</a></li>
+          <li><a href="reference.html"><span class="nav-code">07</span> CLI, API &amp; 100G Tuning</a></li>
+        </ul>
+      </div>
+    </aside>
+
+    <main id="main-content" class="docs-main">
+      <article class="docs-article">
+        <nav class="docs-breadcrumb" aria-label="Breadcrumb">
+          <a href="../index.html">Spillway</a>
+          <span>/</span>
+          <a href="index.html">Docs</a>
+          <span>/</span>
+          <span>Active Scrubbing &amp; Packet Lab</span>
+        </nav>
+
+        <header class="docs-header">
+          <h1>Active L4 Scrubbing, Tunnel Peeling &amp; Packet Lab</h1>
+          <p class="docs-lead">When stateless port drops aren't enough—because spoofed attack packets hit the exact same port as paying customers—Spillway's C data-plane challenge engines verify real clients at wire speed, while Packet Lab lets you synthesize byte/bit signatures in seconds.</p>
+          <div class="docs-meta-row">
+            <span class="stamp stamp-ochre">SYN Cookie</span>
+            <span class="stamp stamp-blue">DNS TC=1</span>
+            <span class="stamp stamp-navy">UDP Knock &amp; Decap</span>
+          </div>
+        </header>
+
+        <h2 id="active-engines">Line-Rate Active L4 Scrubbing Engines</h2>
+        <p>Spillway's active scrubbing module (<code>fastacl_scrub.c</code>) runs directly inside the VPP worker datapath. Every engine can be scoped globally or restricted to a specific destination <strong>Named IP Set</strong> (for example <code>@edge-https-vips</code> or <code>@authoritative-dns</code>) so only attacked prefixes pay the challenge round-trip:</p>
+
+        <figure class="doc-figure">
+          <img src="../assets/screenshots/webui-datapath.png" alt="Spillway Datapath and Active Scrubbing view with live SVG traffic flow and challenge counters" width="1600" height="960" data-zoom-img>
+          <figcaption>
+            <span>Datapath &amp; Active Scrubbing view showing real-time Dirty Ingress &rarr; Spillway &rarr; Clean Egress flow alongside live SYN Cookie, DNS TC=1, UDP Knock, and Policer counters.</span>
+            <span class="stamp stamp-navy">Click to zoom</span>
+          </figcaption>
+        </figure>
+
+        <h3>1. Stateless TCP SYN Cookies</h3>
+        <p>Under a spoofed TCP SYN flood against port 443, a server cannot tell real clients from forged IPs. When <strong>SYN Cookies</strong> are enabled:</p>
+        <ol>
+          <li>When an unverified source sends a TCP <code>SYN</code>, Spillway rewrites the packet buffer <strong>in place</strong> into a <code>SYN-ACK</code> carrying a cryptographic sequence-number cookie and transmits it directly back out the RX interface—allocating <strong>zero connection state</strong>.</li>
+          <li>Spoofed attackers never receive the <code>SYN-ACK</code> and never reply.</li>
+          <li>A real TCP stack replies with an <code>ACK</code> containing <code>cookie + 1</code>. Spillway validates the cookie cryptographically, adds the source IP to the per-worker <strong>Verified Source Cache</strong> (for <code>verified_ttl_sec</code>, default 300s), and allows subsequent packets from that client straight through to your origin.</li>
+        </ol>
+
+        <h3>2. DNS <code>TC=1</code> Truncated Challenge</h3>
+        <p>For authoritative DNS servers hammered by spoofed UDP/53 query floods, Spillway intercepts unverified UDP/53 queries and responds in-place with a minimal DNS response carrying the <strong>Truncated flag (<code>TC=1</code>)</strong>. Per RFC 1035/7766, legitimate recursive resolvers automatically retry the query over TCP—where full TCP handshakes (and SYN cookies) trivially defeat IP spoofing—while spoofed UDP bots ignore the reply and never touch your DNS backend.</p>
+
+        <h3>3. UDP First-Packet Knock Verification</h3>
+        <p>Many stateless UDP floods fire randomized one-shot packets from millions of spoofed sources, whereas legitimate UDP protocols (WireGuard, QUIC, VoIP, game clients) naturally retransmit when their initial datagram is lost. With <strong>UDP Knock</strong> enabled, Spillway drops the first packet from an unverified source and records a lightweight timestamp; if the same source retries within <code>udp_knock_window_ms</code> (default 5000ms), it is promoted to verified and passed cleanly.</p>
+
+        <h3>4. Transparent Tunnel Decapsulation (IPIP / GRE / VXLAN)</h3>
+        <p>In carrier and multi-tenant scrubbing architectures, dirty traffic often arrives encapsulated inside <strong>IPIP</strong>, <strong>GRE</strong>, or <strong>VXLAN</strong> tunnels. Enabling <code>tunnel_decap_enabled</code> makes Spillway's parser transparently peel outer tunnel headers so every RFC 8955/8956 FlowSpec rule, IP set, byte/bit offset, and active challenge inspects the <strong>inner customer packet</strong> without breaking outer forwarding.</p>
+
+        <div class="code-frame">
+          <div class="code-frame-head">
+            <span>vppctl — Enable Active Scrubbing Engines via CLI or API</span>
+            <button type="button" class="copy-btn" data-copy="#cmd-scrub">Copy</button>
+          </div>
+          <pre id="cmd-scrub"># Inspect current scrubbing config
+fastacl scrub show
+
+# Enable stateless SYN cookies + tunnel peeling with 300s verified cache
+fastacl scrub syn-cookie enable tunnel-decap enable verified-ttl 300
+
+# Scope DNS TC=1 challenge strictly to authoritative DNS VIPs
+fastacl scrub dns-tc enable dns-dst-set @auth-dns-vips
+
+# Enable UDP first-packet knock with a 3-second retry window
+fastacl scrub udp-knock enable knock-window-ms 3000 udp-dst-set @udp-services</pre>
+        </div>
+
+        <h2 id="packet-lab">Interactive Packet Lab &amp; Auto-Signature Finder</h2>
+        <p>During a novel zero-day UDP or botnet flood, guessing offsets by hand on a live link is slow and risky. Spillway's <strong>Packet Lab</strong> (Tab 5 in the Web UI) combines two interactive engineering tools:</p>
+
+        <figure class="doc-figure">
+          <img src="../assets/screenshots/webui-packet-lab.png" alt="Spillway Packet Lab showing Interactive Packet Playground and Auto-Signature Finder" width="1600" height="960" data-zoom-img>
+          <figcaption>
+            <span>Left: Interactive Packet Playground highlighting L3, L4, Payload, and matched offset bytes with full precedence trace. Right: Auto-Signature Finder synthesizing a 100%-confidence Shadow CLI rule from attack vs clean hex samples.</span>
+            <span class="stamp stamp-navy">Click to zoom</span>
+          </figcaption>
+        </figure>
+
+        <h3>Interactive Packet Playground</h3>
+        <p>Construct a synthetic packet (Source/Destination IP, Protocol, Ports, TTL, IP-ID, DSCP, TCP Flags, VLAN, Payload hex/text) or paste a <strong>raw Ethernet/IP hex dump</strong> directly from <code>tcpdump -xx</code> / <code>psample</code>. Toggle <strong>Peel IPIP/GRE/VXLAN tunnels</strong> to test encapsulated traffic. Spillway evaluates the packet against your exact live ruleset precedence and renders:</p>
+        <ul>
+          <li>The winning verdict (<code>PERMIT</code>, <code>DROP</code>, <code>POLICE</code>, <code>REDIRECT</code>) and exact matching CLI rule.</li>
+          <li>A color-coded hex grid distinguishing L3 header, L4 header, Payload, and exact matched offset bytes.</li>
+          <li>A full per-rule evaluation trace showing why earlier rules didn't match and which rule won.</li>
+        </ul>
+
+        <h3>Auto-Signature Finder (Diff Attack vs Clean)</h3>
+        <p>Paste 2 or more hex payload samples captured from the attack alongside optional clean traffic samples (to prevent false positives). Spillway computes invariant byte runs across the attack payloads that never occur in the clean samples, displays a byte-level confidence heatmap, and generates a ready-to-run <code>fastacl rule add ... offset payload ... action drop shadow ttl-sec 900</code> command—installable in one click as a dry-run <strong>Shadow Rule</strong>.</p>
+
+        <h2 id="hw-offload">NIC Hardware Offload (<code>rte_flow</code> / <code>vnet_flow</code>)</h2>
+        <p>When a massive single-vector 5-tuple drop rule (e.g. a 100 Gbps UDP flood targeting one VIP and port) doesn't need payload inspection or per-source policing, Spillway's <strong>Engine &amp; Admin</strong> console evaluates hardware offload eligibility via <code>GET /api/offload</code>. Eligible drop and redirect rules can be promoted directly into DPDK NIC silicon (<code>rte_flow</code> / <code>vnet_flow</code>) with one click so the network card discards the flood before packets even cross PCIe into CPU memory.</p>
+
+        <nav class="docs-pager" aria-label="Chapter pagination">
+          <a class="pager-link" href="flowspec-and-rules.html">
+            <span class="pager-dir">&larr; Previous</span>
+            <span class="pager-title">04 · Rules, Offsets &amp; IP Sets</span>
+          </a>
+          <a class="pager-link next" href="gobgp-and-automation.html">
+            <span class="pager-dir">Next &rarr;</span>
+            <span class="pager-title">06 · GoBGP, VIPs &amp; Fleet</span>
+          </a>
+        </nav>
+      </article>
+    </main>
+
+    <aside class="docs-toc" aria-label="On this page">
+      <div class="toc-heading">On this page</div>
+      <ul class="toc-list">
+        <li><a href="#active-engines">Active L4 Scrubbing Engines</a></li>
+        <li><a href="#packet-lab">Packet Lab &amp; Auto-Signature</a></li>
+        <li><a href="#hw-offload">NIC Hardware Offload</a></li>
+      </ul>
+    </aside>
+  </div>
+
+  <footer class="site-footer site-footer-compact">
+    <div class="container">
+      <div class="footer-compact-inner">
+        <span>Spillway Documentation · Apache License 2.0</span>
+        <span class="mono">spillway.henrynetworks.com</span>
+      </div>
+    </div>
+  </footer>
+
+  <dialog id="img-lightbox" class="lightbox" aria-label="Full resolution screenshot preview">
+    <div class="lightbox-bar">
+      <strong id="lightbox-title" style="font-family:var(--font-display); font-size:0.95rem;">Spillway Web UI</strong>
+      <button type="button" id="lightbox-close" class="btn btn-signal btn-sm">Close</button>
+    </div>
+    <div id="lightbox-body" class="lightbox-body"></div>
+  </dialog>
+
+  <script type="module" src="../assets/js/site.js"></script>
+</body>
+</html>

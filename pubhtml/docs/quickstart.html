@@ -1,0 +1,337 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Quickstarts &amp; Deployment: Spillway Documentation</title>
+  <meta name="description" content="Run Spillway in 15 seconds in simulator mode, deploy the all-in-one Docker Compose stack (VPP + GoBGP + Web UI), or compile fastacl_plugin.so out-of-tree against VPP 25.10/26.06.">
+  <link rel="icon" type="image/svg+xml" href="../favicon.svg">
+  <link rel="stylesheet" href="../assets/css/tokens.css">
+  <link rel="stylesheet" href="../assets/css/site.css">
+  <link rel="stylesheet" href="../assets/css/docs.css">
+</head>
+<body>
+  <a class="skip-link" href="#main-content">Skip to main content</a>
+
+  <header class="site-header">
+    <div class="container header-inner">
+      <a class="brand-mark" href="../index.html" aria-label="Spillway home">
+        <span class="brand-emblem" aria-hidden="true">
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="square">
+            <path d="M2 8h20" stroke="#ffffff"/><path d="M9 8l5 9h8" stroke="#c82829"/><circle cx="9" cy="8" r="2.2" fill="#f0b429" stroke="none"/>
+          </svg>
+        </span>
+        <span class="brand-word">Spillway</span>
+        <span class="brand-tag">Docs</span>
+      </a>
+      <nav id="site-nav" class="site-nav" aria-label="Primary navigation">
+        <a href="../index.html">Overview</a>
+        <a href="ddos-scrubbing-101.html">DDoS Scrubbing 101</a>
+        <a href="quickstart.html" aria-current="page">Quickstart</a>
+        <a href="index.html">Documentation</a>
+        <a href="reference.html">CLI &amp; Tuning</a>
+      </nav>
+      <div class="header-actions">
+        <a class="btn btn-outline-light btn-sm" href="https://github.com/metajar/spillway" target="_blank" rel="noopener">GitHub</a>
+        <a class="btn btn-signal btn-sm" href="quickstart.html">Run in 60s</a>
+        <button id="nav-toggle" class="nav-toggle" type="button" aria-label="Toggle navigation" aria-expanded="false" aria-controls="site-nav">
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="square">
+            <line x1="3" y1="6" x2="21" y2="6"/><line x1="3" y1="12" x2="21" y2="12"/><line x1="3" y1="18" x2="21" y2="18"/>
+          </svg>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <div class="docs-mobile-bar">
+    <strong style="font-family:var(--font-display); font-size:0.9rem;">02 · Quickstarts &amp; Deploy</strong>
+    <button type="button" id="docs-sidebar-toggle" class="btn btn-outline-dark btn-sm" aria-expanded="false" aria-controls="docs-sidebar">Menu</button>
+  </div>
+
+  <div class="docs-shell">
+    <aside id="docs-sidebar" class="docs-sidebar" aria-label="Documentation chapters">
+      <div class="docs-search-wrap">
+        <label for="docs-search" class="sr-only">Filter documentation pages</label>
+        <input id="docs-search" class="docs-search" type="search" placeholder="Filter chapters…">
+      </div>
+      <div class="docs-nav-group">
+        <div class="docs-nav-title">Getting Started</div>
+        <ul class="docs-nav-list">
+          <li><a href="index.html"><span class="nav-code">00</span> Documentation Hub</a></li>
+          <li><a href="ddos-scrubbing-101.html"><span class="nav-code">01</span> DDoS Scrubbing 101</a></li>
+          <li><a href="quickstart.html" aria-current="page"><span class="nav-code">02</span> Quickstarts &amp; Deploy</a></li>
+        </ul>
+      </div>
+      <div class="docs-nav-group">
+        <div class="docs-nav-title">Data Plane &amp; Mitigation</div>
+        <ul class="docs-nav-list">
+          <li><a href="architecture.html"><span class="nav-code">03</span> VPP &amp; TupleMerge</a></li>
+          <li><a href="flowspec-and-rules.html"><span class="nav-code">04</span> Rules, Offsets &amp; IP Sets</a></li>
+          <li><a href="active-scrubbing.html"><span class="nav-code">05</span> Active Scrub &amp; Packet Lab</a></li>
+        </ul>
+      </div>
+      <div class="docs-nav-group">
+        <div class="docs-nav-title">Automation &amp; Reference</div>
+        <ul class="docs-nav-list">
+          <li><a href="gobgp-and-automation.html"><span class="nav-code">06</span> GoBGP, VIPs &amp; Fleet</a></li>
+          <li><a href="reference.html"><span class="nav-code">07</span> CLI, API &amp; 100G Tuning</a></li>
+        </ul>
+      </div>
+    </aside>
+
+    <main id="main-content" class="docs-main">
+      <article class="docs-article">
+        <nav class="docs-breadcrumb" aria-label="Breadcrumb">
+          <a href="../index.html">Spillway</a>
+          <span>/</span>
+          <a href="index.html">Docs</a>
+          <span>/</span>
+          <span>Quickstarts &amp; Deployment</span>
+        </nav>
+
+        <header class="docs-header">
+          <h1>Quickstarts &amp; Deployment</h1>
+          <p class="docs-lead">Three paths to run Spillway depending on your environment: a 15-second Python simulator with zero dependencies, an all-in-one Docker Compose stack with VPP + GoBGP, or a bare-metal VPP 25.10 / 26.06 build.</p>
+          <div class="docs-meta-row">
+            <span class="stamp stamp-clean">15s Demo Mode</span>
+            <span class="stamp stamp-blue">Docker Compose</span>
+            <span class="stamp stamp-navy">VPP 25.10 / 26.06</span>
+          </div>
+        </header>
+
+        <h2 id="demo-mode">1. Try Spillway immediately in Simulator / Demo Mode (15 seconds)</h2>
+        <p>You do not need VPP, DPDK, or root privileges to explore the entire Spillway Web UI, test FlowSpec rules, run the Packet Lab, or evaluate autonomous VIP incidents. The built-in mock backend runs strictly on Python 3's standard library:</p>
+
+        <div class="code-frame">
+          <div class="code-frame-head">
+            <span>Shell: Zero-Dependency Demo Simulator</span>
+            <button type="button" class="copy-btn" data-copy="#cmd-demo">Copy</button>
+          </div>
+          <pre id="cmd-demo">git clone https://github.com/metajar/spillway.git
+cd spillway
+
+python3 -m webui \
+  --backend mock \
+  --demo \
+  --host 127.0.0.1 \
+  --port 8080 \
+  --user admin \
+  --password changeme</pre>
+        </div>
+
+        <p>Open <code>http://127.0.0.1:8080</code> and sign in as <code>admin</code> / <code>changeme</code>. Demo mode automatically seeds 9 realistic rules (allowlist, <code>@botnet-blocklist</code>, DNS amplification with <code>1:1000</code> psample, per-source UDP policer, SYN flood with TTL, NTP monlist shadow offset, IPv6 UDP drop), simulated PPS/L1-bps counters, a protected VIP profile (<code>edge-https-vip</code>), two GoBGP peers, and a demo threat feed.</p>
+
+        <figure class="doc-figure">
+          <img src="../assets/screenshots/webui-ruleset.png" alt="Spillway Web UI Ruleset view running in demo simulator mode" width="1600" height="960" data-zoom-img>
+          <figcaption>
+            <span>Spillway Web UI running in <code>--backend mock --demo</code> mode with live simulated rates and Dirty-In &rarr; Clean-Out datapath banner.</span>
+            <span class="stamp stamp-navy">Click to zoom</span>
+          </figcaption>
+        </figure>
+
+        <h2 id="docker-compose">2. All-in-One Docker Compose Stack (VPP + GoBGP + Web UI)</h2>
+        <p>The repository ships a multi-stage <code>Dockerfile</code> and <code>docker-compose.yml</code> that compiles <code>fastacl_plugin.so</code> against FD.io VPP, installs <strong>GoBGP v4.12.0</strong> (<code>gobgpd</code> + <code>gobgp</code> CLI), and supervises VPP, GoBGP (TCP/179 + gRPC :50051), and the Spillway Web UI (:8080) with SQLite state persistence:</p>
+
+        <div class="code-frame">
+          <div class="code-frame-head">
+            <span>Shell: Lab Mode (Live GoBGP + Mock VPP Data Plane)</span>
+            <button type="button" class="copy-btn" data-copy="#cmd-docker-lab">Copy</button>
+          </div>
+          <pre id="cmd-docker-lab">FASTACL_UI_BACKEND=mock \
+FASTACL_UI_USER=admin \
+FASTACL_UI_PASS="replace-with-strong-password" \
+FASTACL_GOBGP_ASN=65001 \
+FASTACL_GOBGP_ROUTER_ID=192.0.2.1 \
+docker compose up --build</pre>
+        </div>
+
+        <div class="code-frame">
+          <div class="code-frame-head">
+            <span>Shell: Production Container Mode (Live VPP + Live GoBGP)</span>
+            <button type="button" class="copy-btn" data-copy="#cmd-docker-prod">Copy</button>
+          </div>
+          <pre id="cmd-docker-prod">FASTACL_UI_USER=admin \
+FASTACL_UI_PASS="replace-with-strong-password" \
+FASTACL_GOBGP_ASN=65001 \
+FASTACL_GOBGP_ROUTER_ID=192.0.2.1 \
+docker compose up -d --build</pre>
+        </div>
+
+        <p>The container mounts a persistent volume at <code>/var/lib/fastacl</code> (storing SQLite rules, IP sets, snapshots, RBAC users, and audit logs) and automatically sets <code>FASTACL_UI_AUTO_RESTORE=true</code> so desired policy restores into VPP on restart.</p>
+
+        <h2 id="build-vpp">3. Bare-Metal Out-of-Tree Build (FD.io VPP 25.10 / 26.06)</h2>
+        <p>For 100 GbE bare-metal scrubbers running DPDK NICs (e.g. NVIDIA ConnectX-6/7 or Intel E810), install VPP's development packages from packagecloud and compile Spillway's C plugin directly on the host:</p>
+
+        <div class="code-frame">
+          <div class="code-frame-head">
+            <span>Ubuntu 24.04: Install VPP 25.10 &amp; Compile fastacl_plugin.so</span>
+            <button type="button" class="copy-btn" data-copy="#cmd-build-vpp">Copy</button>
+          </div>
+          <pre id="cmd-build-vpp"># 1. Add FD.io VPP 25.10 repository (or 2606 for VPP 26.06)
+curl -fsSL https://packagecloud.io/install/repositories/fdio/2510/script.deb.sh | sudo bash
+
+# 2. Install VPP runtime, dev headers, Python API bindings, and libnl-genl for psample
+sudo apt-get update
+sudo apt-get install -y \
+  build-essential cmake ninja-build \
+  libnl-3-dev libnl-genl-3-dev python3-ply python3-vpp-api \
+  vpp vpp-plugin-core vpp-dev libvppinfra libvppinfra-dev
+
+# 3. Build Spillway out-of-tree
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -G Ninja
+cmake --build build -j"$(nproc)"</pre>
+        </div>
+
+        <p>This produces <code>build/lib/vpp_plugins/fastacl_plugin.so</code> and <code>build/fastacl.api.json</code>. Enable the plugin in <code>/etc/vpp/startup.conf</code>:</p>
+
+        <div class="code-frame">
+          <div class="code-frame-head">
+            <span>/etc/vpp/startup.conf: Load Spillway Plugin</span>
+            <button type="button" class="copy-btn" data-copy="#cmd-vpp-conf">Copy</button>
+          </div>
+          <pre id="cmd-vpp-conf">plugins {
+  path /path/to/spillway/build/lib/vpp_plugins
+  plugin fastacl_plugin.so { enable }
+}
+
+fastacl {
+  tss-bihash-buckets 65536
+}</pre>
+        </div>
+
+        <h2 id="connect-webui">4. Connect the Web UI to Live VPP + Persistence</h2>
+        <p>Generate a <code>scrypt</code> password hash so plaintext credentials never appear in shell history or process lists, then point <code>python3 -m webui</code> at VPP's binary API socket:</p>
+
+        <div class="code-frame">
+          <div class="code-frame-head">
+            <span>Shell: Production Web UI Launch with SQLite &amp; Managed GoBGP</span>
+            <button type="button" class="copy-btn" data-copy="#cmd-webui-live">Copy</button>
+          </div>
+          <pre id="cmd-webui-live">export FASTACL_UI_USER=admin
+export FASTACL_UI_PASS_HASH="$(python3 -m webui --hash-password 'your-strong-password')"
+export FASTACL_UI_HOST=127.0.0.1
+export FASTACL_UI_PORT=8080
+export FASTACL_UI_DB=/var/lib/spillway/spillway.db
+export FASTACL_UI_AUTO_RESTORE=true
+export FASTACL_UI_SECURE_COOKIES=1
+
+python3 -m webui \
+  --backend vpp \
+  --api-socket /run/vpp/api.sock \
+  --api-json /path/to/spillway/build/fastacl.api.json \
+  --gobgp-mode managed \
+  --gobgp-asn 65001 \
+  --gobgp-router-id 192.0.2.1</pre>
+        </div>
+
+        <h2 id="first-rules">5. Arm an Interface &amp; Verify Your First Rules</h2>
+        <p>Enable Spillway on your Dirty Ingress interface (same command for both L2 bridged and L3 routed interfaces), install an allowlist and mitigation rule, and check classifier health:</p>
+
+        <div class="code-frame">
+          <div class="code-frame-head">
+            <span>vppctl: Arm Interface &amp; Verify Classifier</span>
+            <button type="button" class="copy-btn" data-copy="#cmd-first-rules">Copy</button>
+          </div>
+          <pre id="cmd-first-rules">set interface fastacl TenGigabitEthernet0/0/0 enable
+
+# Order 10: High-precedence permit + 1:1000 traffic tap
+fastacl rule add order 10 dst 198.51.100.0/24 src 203.0.113.0/24 action permit sample 1000
+
+# Order 20: Drop reflected DNS amplification > 512 bytes
+fastacl rule add order 20 dst 198.51.100.0/24 proto 17 src-port 53 pkt-len 512-65535 action drop
+
+show fastacl interface
+show fastacl rules
+show fastacl tuples
+show fastacl aggregate-counters</pre>
+        </div>
+
+        <div class="callout callout-warn">
+          <div class="callout-head">
+            <span class="stamp stamp-ochre">PRODUCTION WARNING</span>
+            <span>Use the Web UI or Binary API on multi-worker VPP hosts</span>
+          </div>
+          <p>Mutating <code>vppctl</code> CLI commands (<code>fastacl rule add/del</code>) are a lab/debug convenience and are <strong>not synchronized against VPP worker threads</strong>. In production with worker threads running, always mutate rules via the Spillway Web UI, REST API, GoBGP sync, or <code>vpp_papi</code> binary API, all of which execute safely under VPP's worker barrier. Read-only <code>show fastacl ...</code> commands are safe at any time.</p>
+        </div>
+
+        <h2 id="run-tests">6. Run the Integration Test Suite</h2>
+        <p>Spillway includes an end-to-end integration test suite that builds <code>fastacl_plugin.so</code>, launches real VPP instances, injects crafted IPv4/IPv6/L2 packets via VPP's packet generator (<code>pg</code>), and verifies every match criterion, active scrubbing engine, GoBGP sync, and Web UI API call:</p>
+
+        <div class="code-frame">
+          <div class="code-frame-head">
+            <span>Shell: Full Integration &amp; Unit Test Suites</span>
+            <button type="button" class="copy-btn" data-copy="#cmd-tests">Copy</button>
+          </div>
+          <pre id="cmd-tests"># End-to-end tests against real VPP 25.10 inside Docker (no local VPP needed)
+./tests/run.sh
+
+# Test against VPP 26.06
+./tests/run.sh --vpp 2606
+
+# Run a single test module natively (if VPP + scapy + pytest are installed)
+./tests/run.sh --native -- -k test_scrubber_features
+
+# Fast Web UI unit &amp; REST API tests (no VPP required)
+pytest -v webui/tests</pre>
+        </div>
+
+        <h2 id="tls-proxy">7. Terminate TLS in Front of the Web UI</h2>
+        <p>Bind the Web UI to <code>127.0.0.1:8080</code> with <code>--secure-cookies</code> and terminate HTTPS with Nginx or Caddy on your management VPN/LAN:</p>
+
+        <div class="code-frame">
+          <div class="code-frame-head">
+            <span>Caddyfile: Reverse Proxy Example</span>
+            <button type="button" class="copy-btn" data-copy="#cmd-caddy">Copy</button>
+          </div>
+          <pre id="cmd-caddy">scrubber-01.internal.example.com {
+    reverse_proxy 127.0.0.1:8080
+}</pre>
+        </div>
+
+        <nav class="docs-pager" aria-label="Chapter pagination">
+          <a class="pager-link" href="ddos-scrubbing-101.html">
+            <span class="pager-dir">&larr; Previous</span>
+            <span class="pager-title">01 · DDoS Scrubbing 101</span>
+          </a>
+          <a class="pager-link next" href="architecture.html">
+            <span class="pager-dir">Next &rarr;</span>
+            <span class="pager-title">03 · VPP &amp; TupleMerge</span>
+          </a>
+        </nav>
+      </article>
+    </main>
+
+    <aside class="docs-toc" aria-label="On this page">
+      <div class="toc-heading">On this page</div>
+      <ul class="toc-list">
+        <li><a href="#demo-mode">1. Simulator / Demo Mode</a></li>
+        <li><a href="#docker-compose">2. Docker Compose Stack</a></li>
+        <li><a href="#build-vpp">3. Bare-Metal VPP Build</a></li>
+        <li><a href="#connect-webui">4. Connect Live Web UI</a></li>
+        <li><a href="#first-rules">5. Arm Interface &amp; Rules</a></li>
+        <li><a href="#run-tests">6. Integration Tests</a></li>
+        <li><a href="#tls-proxy">7. TLS Reverse Proxy</a></li>
+      </ul>
+    </aside>
+  </div>
+
+  <footer class="site-footer site-footer-compact">
+    <div class="container">
+      <div class="footer-compact-inner">
+        <span>Spillway Documentation · Apache License 2.0</span>
+        <span class="mono">spillway.henrynetworks.com</span>
+      </div>
+    </div>
+  </footer>
+
+  <dialog id="img-lightbox" class="lightbox" aria-label="Full resolution screenshot preview">
+    <div class="lightbox-bar">
+      <strong id="lightbox-title" style="font-family:var(--font-display); font-size:0.95rem;">Spillway Web UI</strong>
+      <button type="button" id="lightbox-close" class="btn btn-signal btn-sm">Close</button>
+    </div>
+    <div id="lightbox-body" class="lightbox-body"></div>
+  </dialog>
+
+  <script type="module" src="../assets/js/site.js"></script>
+</body>
+</html>

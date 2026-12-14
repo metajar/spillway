@@ -1,0 +1,233 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>VPP Data Plane &amp; TupleMerge Architecture — Spillway Documentation</title>
+  <meta name="description" content="Deep dive into Spillway's FD.io VPP data plane: Tuple Space Search, TupleMerge prefix relaxation, 8B/16B compact bihash keys, feature arcs, RFC 8955 §5.1 precedence, psample tapping, and statseg telemetry.">
+  <link rel="icon" type="image/svg+xml" href="../favicon.svg">
+  <link rel="stylesheet" href="../assets/css/tokens.css">
+  <link rel="stylesheet" href="../assets/css/site.css">
+  <link rel="stylesheet" href="../assets/css/docs.css">
+</head>
+<body>
+  <a class="skip-link" href="#main-content">Skip to main content</a>
+
+  <header class="site-header">
+    <div class="container header-inner">
+      <a class="brand-mark" href="../index.html" aria-label="Spillway home">
+        <span class="brand-emblem" aria-hidden="true">
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="square">
+            <path d="M2 8h20" stroke="#ffffff"/><path d="M9 8l5 9h8" stroke="#c82829"/><circle cx="9" cy="8" r="2.2" fill="#f0b429" stroke="none"/>
+          </svg>
+        </span>
+        <span class="brand-word">Spillway</span>
+        <span class="brand-tag">Docs</span>
+      </a>
+      <nav id="site-nav" class="site-nav" aria-label="Primary navigation">
+        <a href="../index.html">Overview</a>
+        <a href="ddos-scrubbing-101.html">DDoS Scrubbing 101</a>
+        <a href="quickstart.html">Quickstart</a>
+        <a href="index.html">Documentation</a>
+        <a href="reference.html">CLI &amp; Tuning</a>
+      </nav>
+      <div class="header-actions">
+        <a class="btn btn-outline-light btn-sm" href="https://github.com/metajar/spillway" target="_blank" rel="noopener">GitHub</a>
+        <a class="btn btn-signal btn-sm" href="quickstart.html">Run in 60s</a>
+        <button id="nav-toggle" class="nav-toggle" type="button" aria-label="Toggle navigation" aria-expanded="false" aria-controls="site-nav">
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="square">
+            <line x1="3" y1="6" x2="21" y2="6"/><line x1="3" y1="12" x2="21" y2="12"/><line x1="3" y1="18" x2="21" y2="18"/>
+          </svg>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <div class="docs-mobile-bar">
+    <strong style="font-family:var(--font-display); font-size:0.9rem;">03 · VPP &amp; TupleMerge</strong>
+    <button type="button" id="docs-sidebar-toggle" class="btn btn-outline-dark btn-sm" aria-expanded="false" aria-controls="docs-sidebar">Menu</button>
+  </div>
+
+  <div class="docs-shell">
+    <aside id="docs-sidebar" class="docs-sidebar" aria-label="Documentation chapters">
+      <div class="docs-search-wrap">
+        <label for="docs-search" class="sr-only">Filter documentation pages</label>
+        <input id="docs-search" class="docs-search" type="search" placeholder="Filter chapters…">
+      </div>
+      <div class="docs-nav-group">
+        <div class="docs-nav-title">Getting Started</div>
+        <ul class="docs-nav-list">
+          <li><a href="index.html"><span class="nav-code">00</span> Documentation Hub</a></li>
+          <li><a href="ddos-scrubbing-101.html"><span class="nav-code">01</span> DDoS Scrubbing 101</a></li>
+          <li><a href="quickstart.html"><span class="nav-code">02</span> Quickstarts &amp; Deploy</a></li>
+        </ul>
+      </div>
+      <div class="docs-nav-group">
+        <div class="docs-nav-title">Data Plane &amp; Mitigation</div>
+        <ul class="docs-nav-list">
+          <li><a href="architecture.html" aria-current="page"><span class="nav-code">03</span> VPP &amp; TupleMerge</a></li>
+          <li><a href="flowspec-and-rules.html"><span class="nav-code">04</span> Rules, Offsets &amp; IP Sets</a></li>
+          <li><a href="active-scrubbing.html"><span class="nav-code">05</span> Active Scrub &amp; Packet Lab</a></li>
+        </ul>
+      </div>
+      <div class="docs-nav-group">
+        <div class="docs-nav-title">Automation &amp; Reference</div>
+        <ul class="docs-nav-list">
+          <li><a href="gobgp-and-automation.html"><span class="nav-code">06</span> GoBGP, VIPs &amp; Fleet</a></li>
+          <li><a href="reference.html"><span class="nav-code">07</span> CLI, API &amp; 100G Tuning</a></li>
+        </ul>
+      </div>
+    </aside>
+
+    <main id="main-content" class="docs-main">
+      <article class="docs-article">
+        <nav class="docs-breadcrumb" aria-label="Breadcrumb">
+          <a href="../index.html">Spillway</a>
+          <span>/</span>
+          <a href="index.html">Docs</a>
+          <span>/</span>
+          <span>VPP Data Plane &amp; TupleMerge</span>
+        </nav>
+
+        <header class="docs-header">
+          <h1>VPP Data Plane &amp; TupleMerge Architecture</h1>
+          <p class="docs-lead">How Spillway sustains 100 GbE line rate with one million active FlowSpec rules loaded—using FD.io VPP vector processing, TupleMerge bihash classification, cache-line key narrowing, and zero-lock statseg counters.</p>
+          <div class="docs-meta-row">
+            <span class="stamp stamp-navy">fastacl_plugin.so</span>
+            <span class="stamp stamp-ochre">O(Distinct Shapes)</span>
+            <span class="stamp stamp-blue">MULTIARCH_SOURCES</span>
+          </div>
+        </header>
+
+        <h2 id="datapath-arcs">Single Datapath for Routed (L3) and Bridged (L2) Traffic</h2>
+        <p>Spillway registers one VPP feature-arc node per forwarding model, both sharing the exact same classifier, rule pool, IP sets, active scrubbing engines, and counters:</p>
+        <ul>
+          <li><code>fastacl-filter</code> attached to the <code>ip4-unicast</code> and <code>ip6-unicast</code> feature arcs (routed L3 interfaces).</li>
+          <li><code>fastacl-filter-l2</code> attached to the <code>l2-input-ip4</code> and <code>l2-input-ip6</code> feature arcs (bridge domains and L2 cross-connects).</li>
+        </ul>
+        <p>Running <code>set interface fastacl &lt;iface&gt; enable</code> arms all four arcs simultaneously. Whichever arc is inactive for that interface's VPP configuration costs zero cycles. Moving an interface between L2 xconnect and L3 routed mode seamlessly activates the matching node without touching Spillway.</p>
+
+        <div class="code-frame">
+          <div class="code-frame-head">
+            <span>vppctl — L2 Bump-in-the-Wire Cross-Connect vs L3 Routed Setup</span>
+            <button type="button" class="copy-btn" data-copy="#cmd-l2-l3">Copy</button>
+          </div>
+          <pre id="cmd-l2-l3"># Mode A: Transparent L2 Cross-Connect (bump-in-the-wire)
+set interface l2 xconnect TenGigabitEthernet0/0/0 TenGigabitEthernet0/0/1
+set interface l2 xconnect TenGigabitEthernet0/0/1 TenGigabitEthernet0/0/0
+set interface state TenGigabitEthernet0/0/0 up
+set interface state TenGigabitEthernet0/0/1 up
+set interface fastacl TenGigabitEthernet0/0/0 enable
+set interface fastacl TenGigabitEthernet0/0/1 enable
+
+# Mode B: L3 Routed Scrubbing Interface
+set interface ip address TenGigabitEthernet0/0/0 203.0.113.2/30
+set interface state TenGigabitEthernet0/0/0 up
+set interface fastacl TenGigabitEthernet0/0/0 enable</pre>
+        </div>
+
+        <p>Inside each vector loop, Spillway prefetches the next packet's headers and its TSS hash bucket while classifying the current packet. The node is compiled across CPU ISA variants via VPP's <code>MULTIARCH_SOURCES</code> so VPP selects AVX2/AVX-512/NEON instructions automatically at boot.</p>
+
+        <h2 id="tss-vs-tuplemerge">Tuple Space Search &amp; TupleMerge Classification</h2>
+        <p>A rule's <strong>mask shape</strong> is which fields it constrains together with its prefix lengths—not the IP values themselves. In Tuple Space Search (TSS), all rules sharing one mask shape are inserted into a single VPP <code>bihash</code> table called a <em>tuple</em>. Classifying a packet masks the packet's fields once per tuple and probes the hash table. Per-packet lookup cost is therefore <strong>O(distinct mask shapes)</strong>, not O(number of rules): one million <code>/32</code> drops in one tuple cost a single hash probe.</p>
+
+        <h3>Why TupleMerge is enabled by default</h3>
+        <p>Real-world FlowSpec feeds mix <code>/24</code>, <code>/25</code>, <code>/28</code>, and <code>/32</code> prefixes. Plain TSS puts each prefix length combination into a separate tuple, multiplying hash probes. By default, Spillway runs <strong>TupleMerge</strong> (Daly &amp; Torng, IEEE/ACM ToN 2019):</p>
+        <ul>
+          <li>A new rule joins the most specific existing tuple whose mask is no more specific than its own on any field.</li>
+          <li>If none exists, Spillway creates a relaxed tuple (shortening IPv4 prefixes e.g. <code>/32 &rarr; /26</code>, <code>/25–/31</code> by 5 bits, <code>/17–/24</code> by 4 bits; IPv6 <code>/128 &rarr; /64</code>, <code>/64–/127 &rarr; /56</code>).</li>
+          <li>Members of a merged tuple are always verified against the full packet match, guaranteeing <strong>identical verdicts</strong> to plain TSS.</li>
+          <li>If a hash collision chain exceeds 16 rules, TupleMerge automatically splits it along the prefix field with the widest length spread, re-checking only when chain depth doubles past 16.</li>
+          <li>Tuples are ordered by the highest-precedence rule they contain, so probing stops immediately once the current winning match outranks all remaining tuples.</li>
+        </ul>
+
+        <p>You can inspect live shapes, key widths, and chain depths at any time via <code>show fastacl tuples</code> or the <strong>Engine &amp; Admin</strong> tab in the Web UI (or disable TupleMerge with <code>tuple-merge off</code> in <code>startup.conf</code>).</p>
+
+        <figure class="doc-figure">
+          <img src="../assets/screenshots/webui-engine.png" alt="Spillway Classifier, Active Hash Tuples, Snapshots, and NIC Hardware Offload screen" width="1600" height="960" data-zoom-img>
+          <figcaption>
+            <span>Engine &amp; Admin console showing live TupleMerge hash tuples (<code>show fastacl tuples</code>), key widths, chain depths, runtime toggles, and NIC offload status.</span>
+            <span class="stamp stamp-navy">Click to zoom</span>
+          </figcaption>
+        </figure>
+
+        <h2 id="key-narrowing">Compact 8B / 16B Key Narrowing &amp; Verdict in Hash Value</h2>
+        <p>At 100 GbE, memory latency dominates CPU ALU cost. Spillway applies two critical cache optimizations:</p>
+        <ul>
+          <li><strong>Key Narrowing:</strong> Whenever a tuple's constrained fields fit inside 8 bytes (IPv4) or 16 bytes (IPv6), Spillway narrows from wide 24B/40B keys down to VPP's <code>bihash_8_8</code> or <code>bihash_16_8</code>—where bucket metadata and the key-value pair share a <strong>single 64-byte cache line</strong> (one dependent memory read instead of two).</li>
+          <li><strong>Verdict Carried in the 8-Byte Hash Value:</strong> The bihash value packs the <code>rule_index</code>, <code>action_type</code>, and a completeness bit indicating whether the hash key covered every match predicate on that rule. When complete, no fields outside the key need re-checking. Predicates outside the key (port ranges, TCP flags, length, DSCP, fragments, byte/bit offsets, substrings, IP sets) are verified only against the matched candidate chain.</li>
+        </ul>
+
+        <h2 id="precedence">Deterministic Precedence &amp; Dual-Stack Scoping</h2>
+        <p>Multiple rules can match the same packet. Spillway resolves the winning rule deterministically regardless of tuple probe order:</p>
+        <ol>
+          <li><strong>Explicit <code>order</code> ascending</strong> (lower number wins—e.g. order <code>10</code> beats order <code>20</code>).</li>
+          <li><strong>RFC 8955 / 8956 §5.1 canonical component-wise comparison</strong> (used automatically when two rules share the same <code>order</code>, ensuring BGP FlowSpec standard tie-breaking).</li>
+          <li><strong><code>rule_index</code> ascending</strong> as the final tiebreaker.</li>
+        </ol>
+
+        <div class="callout callout-info">
+          <div class="callout-head">
+            <span class="stamp stamp-blue">DUAL-STACK RULE</span>
+            <span>Scoping follows the rule, never a silent IPv4-only default</span>
+          </div>
+          <p>If a rule specifies an IPv4 address (<code>dst</code>/<code>src</code>), it applies to IPv4. If it specifies an IPv6 address (<code>dst6</code>/<code>src6</code>), it applies to IPv6. If a rule names <strong>no address</strong>—for example <code>fastacl rule add order 40 proto 17 dst-port 53 action drop</code>—it automatically applies to <strong>both IPv4 and IPv6</strong>, preventing accidental IPv6 bypasses during an attack.</p>
+        </div>
+
+        <h2 id="psample-statseg">Pre-Action <code>psample</code> Tapping &amp; VPP Statseg Telemetry</h2>
+        <h3>Exact 1-in-N Packet Sampling</h3>
+        <p>Every rule accepts an optional <code>sample &lt;ratio&gt; [sample-group &lt;id&gt;]</code>. Sampling is <strong>exact</strong> (every Nth matching packet, not probabilistic) and copies the packet <em>before</em> the action is executed. That lets you tap a <code>drop</code> rule to see exactly what is being discarded, or create a sample-only tap with <code>action permit sample 1000</code>. Copies are emitted over the Linux kernel <code>psample</code> netlink channel (enable via <code>fastacl psample enable</code>).</p>
+
+        <h3>Zero-API Stat-Segment Counters</h3>
+        <p>Per-rule packet and byte counters live in VPP's shared-memory stats segment so external collectors can poll millions of counters without hitting the binary API or scraping CLI:</p>
+        <ul>
+          <li><code>/fastacl/rule</code> — packet/byte counter-pair vector shaped <code>[thread][rule_index]</code>.</li>
+          <li><code>/fastacl/rule/gen</code> — allocation generation per slot. Because VPP recycles freed rule indices, an <strong>odd</strong> generation indicates a live rule and any generation change tells a collector to re-resolve its cached index mapping.</li>
+        </ul>
+        <p>Per-rule counters are exact and enabled by default. On extreme 1M-rule deployments where scattered counter writes compete for L3 cache, you can toggle them off at runtime with <code>fastacl per-rule-stats disable</code> while keeping aggregate processed/dropped pps, L3 bps, and L1 bps counters 100% exact.</p>
+
+        <nav class="docs-pager" aria-label="Chapter pagination">
+          <a class="pager-link" href="quickstart.html">
+            <span class="pager-dir">&larr; Previous</span>
+            <span class="pager-title">02 · Quickstarts &amp; Deploy</span>
+          </a>
+          <a class="pager-link next" href="flowspec-and-rules.html">
+            <span class="pager-dir">Next &rarr;</span>
+            <span class="pager-title">04 · Rules, Offsets &amp; IP Sets</span>
+          </a>
+        </nav>
+      </article>
+    </main>
+
+    <aside class="docs-toc" aria-label="On this page">
+      <div class="toc-heading">On this page</div>
+      <ul class="toc-list">
+        <li><a href="#datapath-arcs">Routed &amp; Bridged Datapath</a></li>
+        <li><a href="#tss-vs-tuplemerge">TSS &amp; TupleMerge</a></li>
+        <li><a href="#key-narrowing">8B/16B Key Narrowing</a></li>
+        <li><a href="#precedence">Precedence &amp; Dual-Stack</a></li>
+        <li><a href="#psample-statseg">psample &amp; Statseg</a></li>
+      </ul>
+    </aside>
+  </div>
+
+  <footer class="site-footer site-footer-compact">
+    <div class="container">
+      <div class="footer-compact-inner">
+        <span>Spillway Documentation · Apache License 2.0</span>
+        <span class="mono">spillway.henrynetworks.com</span>
+      </div>
+    </div>
+  </footer>
+
+  <dialog id="img-lightbox" class="lightbox" aria-label="Full resolution screenshot preview">
+    <div class="lightbox-bar">
+      <strong id="lightbox-title" style="font-family:var(--font-display); font-size:0.95rem;">Spillway Web UI</strong>
+      <button type="button" id="lightbox-close" class="btn btn-signal btn-sm">Close</button>
+    </div>
+    <div id="lightbox-body" class="lightbox-body"></div>
+  </dialog>
+
+  <script type="module" src="../assets/js/site.js"></script>
+</body>
+</html>

@@ -1,0 +1,399 @@
+{
+  "schemaVersion": 2,
+  "generatedAt": "2026-12-13T13:20:00Z",
+  "title": "Design System: Spillway Public Site & Documentation",
+  "extensions": {
+    "colorMeta": {
+      "prussian-deep": {
+        "role": "primary",
+        "displayName": "Prussian Deep",
+        "canonical": "#091426",
+        "tonalRamp": ["#060d18", "#091426", "#112442", "#1e3a66", "#355a8f", "#6488b8", "#a8c1e0", "#e9f0f9"]
+      },
+      "prussian-navy": {
+        "role": "primary",
+        "displayName": "Prussian Signal Navy",
+        "canonical": "#102340",
+        "tonalRamp": ["#091426", "#102340", "#19355e", "#274c82", "#416aa6", "#7094c7", "#b0c7e6", "#ebf1f9"]
+      },
+      "prussian-rail": {
+        "role": "primary",
+        "displayName": "Prussian Rail",
+        "canonical": "#173157",
+        "tonalRamp": ["#0a172b", "#112645", "#173157", "#274b7f", "#456ea8", "#7699c9", "#b3cae8", "#ecf2fa"]
+      },
+      "prussian-steel": {
+        "role": "primary",
+        "displayName": "Prussian Steel",
+        "canonical": "#234473",
+        "tonalRamp": ["#0c1a30", "#162d4f", "#234473", "#335c96", "#547db5", "#84a5d1", "#bcd1eb", "#eef3fa"]
+      },
+      "signal-ochre": {
+        "role": "primary",
+        "displayName": "Signal Ochre",
+        "canonical": "#f0b429",
+        "tonalRamp": ["#302104", "#593e08", "#875e0c", "#b88212", "#d89b12", "#f0b429", "#f8d375", "#fef6df"]
+      },
+      "signal-ochre-hover": {
+        "role": "primary",
+        "displayName": "Signal Ochre Hover",
+        "canonical": "#f7c64d",
+        "tonalRamp": ["#332405", "#5e4309", "#8f660e", "#c28c16", "#e0a51d", "#f7c64d", "#fae099", "#fef8e7"]
+      },
+      "signal-ochre-soft": {
+        "role": "primary",
+        "displayName": "Signal Ochre Soft",
+        "canonical": "#fef6df",
+        "tonalRamp": ["#2f2309", "#544012", "#7e611c", "#ab8629", "#cfa844", "#e8c86f", "#f6e4ad", "#fef6df"]
+      },
+      "signal-ochre-border": {
+        "role": "primary",
+        "displayName": "Signal Ochre Border",
+        "canonical": "#d89b12",
+        "tonalRamp": ["#2d1f04", "#543907", "#80580b", "#ad790e", "#d89b12", "#edb940", "#f7d98c", "#fdf4db"]
+      },
+      "signal-blue": {
+        "role": "secondary",
+        "displayName": "Signal Blue",
+        "canonical": "#18519c",
+        "tonalRamp": ["#0a203d", "#103566", "#18519c", "#2a6bc0", "#4f8bd6", "#83b0e6", "#bdd5f2", "#eaf1fb"]
+      },
+      "signal-blue-hover": {
+        "role": "secondary",
+        "displayName": "Signal Blue Hover",
+        "canonical": "#103b75",
+        "tonalRamp": ["#081b36", "#103b75", "#19529e", "#2c6dc2", "#518cd6", "#85b1e6", "#bfd6f2", "#ebf2fb"]
+      },
+      "signal-blue-soft": {
+        "role": "secondary",
+        "displayName": "Signal Blue Soft",
+        "canonical": "#eaf1fb",
+        "tonalRamp": ["#0e1f36", "#1b385e", "#2b548a", "#4374b5", "#6a97cf", "#98bae3", "#c6daf2", "#eaf1fb"]
+      },
+      "signal-blue-border": {
+        "role": "secondary",
+        "displayName": "Signal Blue Border",
+        "canonical": "#b6cdec",
+        "tonalRamp": ["#102036", "#1e395c", "#305585", "#4974ad", "#7097c9", "#98b8df", "#b6cdec", "#edf3fb"]
+      },
+      "signal-drop": {
+        "role": "tertiary",
+        "displayName": "Signal Drop Crimson",
+        "canonical": "#c82829",
+        "tonalRamp": ["#3b0a0a", "#661212", "#961b1c", "#c82829", "#de5253", "#eb8586", "#f5bdbd", "#fdecec"]
+      },
+      "signal-drop-ink": {
+        "role": "tertiary",
+        "displayName": "Signal Drop Ink",
+        "canonical": "#961b1c",
+        "tonalRamp": ["#360909", "#611111", "#961b1c", "#c22b2c", "#d95758", "#e88a8b", "#f4c0c0", "#fceded"]
+      },
+      "signal-drop-soft": {
+        "role": "tertiary",
+        "displayName": "Signal Drop Soft",
+        "canonical": "#fdecec",
+        "tonalRamp": ["#381010", "#611d1d", "#8f2e2e", "#bd4747", "#d97373", "#eaa2a2", "#f5cccc", "#fdecec"]
+      },
+      "signal-drop-border": {
+        "role": "tertiary",
+        "displayName": "Signal Drop Border",
+        "canonical": "#e7aaaa",
+        "tonalRamp": ["#381212", "#612121", "#8d3535", "#b85050", "#d17a7a", "#e7aaaa", "#f2cccc", "#fceeef"]
+      },
+      "signal-clean": {
+        "role": "tertiary",
+        "displayName": "Signal Clean Green",
+        "canonical": "#157347",
+        "tonalRamp": ["#082b1b", "#0f5132", "#157347", "#23945f", "#45b37e", "#79cca4", "#b2e2ca", "#e6f4ec"]
+      },
+      "signal-clean-ink": {
+        "role": "tertiary",
+        "displayName": "Signal Clean Ink",
+        "canonical": "#0f5132",
+        "tonalRamp": ["#072617", "#0f5132", "#177046", "#27915f", "#4ab07e", "#7ecaa4", "#b5e0ca", "#e8f5ee"]
+      },
+      "signal-clean-soft": {
+        "role": "tertiary",
+        "displayName": "Signal Clean Soft",
+        "canonical": "#e6f4ec",
+        "tonalRamp": ["#0c2619", "#174730", "#256948", "#3a8f65", "#5fb389", "#8ecfad", "#bee4cf", "#e6f4ec"]
+      },
+      "signal-clean-border": {
+        "role": "tertiary",
+        "displayName": "Signal Clean Border",
+        "canonical": "#a3d5b9",
+        "tonalRamp": ["#0c2618", "#18472e", "#276b46", "#3d9163", "#64b388", "#a3d5b9", "#c9e8d7", "#ebf6f0"]
+      },
+      "schedule-ground": {
+        "role": "neutral",
+        "displayName": "Schedule Ground",
+        "canonical": "#f8f9fa",
+        "tonalRamp": ["#1d2126", "#363d45", "#535c66", "#737d87", "#96a0aa", "#bcc4cc", "#dfe4e8", "#f8f9fa"]
+      },
+      "plate-surface": {
+        "role": "neutral",
+        "displayName": "Plate Surface",
+        "canonical": "#ffffff",
+        "tonalRamp": ["#1f2226", "#3b4047", "#5a6069", "#7c838c", "#a1a8b0", "#c6cbd1", "#e6e9ec", "#ffffff"]
+      },
+      "platform-slate": {
+        "role": "neutral",
+        "displayName": "Platform Slate",
+        "canonical": "#eef1f5",
+        "tonalRamp": ["#192029", "#303b4a", "#4b5a6e", "#6a7b91", "#8fa0b5", "#b6c2d1", "#d6dde6", "#eef1f5"]
+      },
+      "platform-deep": {
+        "role": "neutral",
+        "displayName": "Platform Deep",
+        "canonical": "#e2e7ee",
+        "tonalRamp": ["#181f29", "#2e394a", "#48586e", "#677991", "#8b9db5", "#b2c0d1", "#e2e7ee", "#f3f5f8"]
+      },
+      "ink-primary": {
+        "role": "neutral",
+        "displayName": "Primary Ink",
+        "canonical": "#0f1c2e",
+        "tonalRamp": ["#0f1c2e", "#1d314d", "#314a6e", "#4d688f", "#738db0", "#9eb3cf", "#ccd8e8", "#eff3f8"]
+      },
+      "ink-secondary": {
+        "role": "neutral",
+        "displayName": "Secondary Ink",
+        "canonical": "#2c3c52",
+        "tonalRamp": ["#131c29", "#2c3c52", "#415673", "#5c7394", "#7f95b3", "#a7b8cf", "#cfd9e6", "#f0f3f7"]
+      },
+      "ink-muted": {
+        "role": "neutral",
+        "displayName": "Muted Ink",
+        "canonical": "#46576e",
+        "tonalRamp": ["#171f29", "#2e3b4d", "#46576e", "#62758f", "#8496ad", "#aab7c9", "#d1d9e3", "#f1f4f7"]
+      },
+      "ink-on-navy": {
+        "role": "neutral",
+        "displayName": "Ink on Navy",
+        "canonical": "#f3f7fc",
+        "tonalRamp": ["#152130", "#293e59", "#425f85", "#6081ab", "#86a4c9", "#b0c6e0", "#d7e4f2", "#f3f7fc"]
+      },
+      "ink-on-navy-muted": {
+        "role": "neutral",
+        "displayName": "Muted Ink on Navy",
+        "canonical": "#afc2dc",
+        "tonalRamp": ["#162130", "#2b3e57", "#445f82", "#6280a6", "#85a1c4", "#afc2dc", "#d4e0ef", "#f1f5fa"]
+      },
+      "rule-hairline": {
+        "role": "neutral",
+        "displayName": "Hairline Rule",
+        "canonical": "#cfd7e2",
+        "tonalRamp": ["#18202b", "#2f3c4f", "#4a5b73", "#697c96", "#8d9eb5", "#b0bdcf", "#cfd7e2", "#f2f4f8"]
+      },
+      "rule-strong": {
+        "role": "neutral",
+        "displayName": "Strong Rule",
+        "canonical": "#9fb0c6",
+        "tonalRamp": ["#17202b", "#2d3c4f", "#475c75", "#657d99", "#849ab5", "#9fb0c6", "#cad5e3", "#f0f3f8"]
+      }
+    },
+    "typographyMeta": {
+      "display": {
+        "displayName": "Display",
+        "purpose": "Full-bleed masthead hero H1 only, balanced at 17ch max measure in white on Prussian navy."
+      },
+      "docs-title": {
+        "displayName": "Docs Title",
+        "purpose": "Documentation chapter H1 anchored above a 2px Prussian navy bottom divider."
+      },
+      "headline": {
+        "displayName": "Headline",
+        "purpose": "Landing section H2 headings and long-form documentation H2 headings."
+      },
+      "title": {
+        "displayName": "Title",
+        "purpose": "Capability strip cells, whole-cell match roster items, learning-path rows, and docs H3 subheadings."
+      },
+      "lead": {
+        "displayName": "Lead",
+        "purpose": "Opening summary paragraphs beneath the masthead H1 and documentation chapter titles."
+      },
+      "body": {
+        "displayName": "Body",
+        "purpose": "Primary technical prose constrained to 72ch in documentation articles and landing descriptions."
+      },
+      "label": {
+        "displayName": "Label",
+        "purpose": "Action buttons, station header navigation links, and uppercase timetable column headers."
+      },
+      "mono": {
+        "displayName": "Mono",
+        "purpose": "Copyable quickstart CLI blocks, startup.conf frames, inline code pills, and tabular IP/port expressions."
+      },
+      "stamp": {
+        "displayName": "Stamp",
+        "purpose": "RFC provenance badges, DROP/PERMIT/SYN COOKIE verdict stamps, schedule codes, and chapter indices."
+      }
+    },
+    "shadows": [
+      {
+        "name": "plate",
+        "value": "0 14px 36px rgba(9, 20, 38, 0.14), 0 2px 6px rgba(9, 20, 38, 0.08)",
+        "purpose": "Elevates real 1600x960 Web UI exhibition plates (.plate-stage) above flat schedule paper."
+      },
+      {
+        "name": "lift",
+        "value": "0 8px 20px rgba(9, 20, 38, 0.10)",
+        "purpose": "Secondary low-altitude elevation token reserved for floating interactive surfaces on light paper."
+      },
+      {
+        "name": "lightbox",
+        "value": "0 24px 60px rgba(0, 0, 0, 0.55)",
+        "purpose": "Frames full-resolution screenshot inspection modal (dialog.lightbox) over rgba(9, 20, 38, 0.82) scrim."
+      },
+      {
+        "name": "nav-active-rule",
+        "value": "inset 0 -2px 0 #f0b429",
+        "purpose": "Flat zero-blur ochre bottom underline on active station navigation links."
+      }
+    ],
+    "motion": [
+      {
+        "name": "ease-out",
+        "value": "cubic-bezier(0.16, 1, 0.3, 1)",
+        "purpose": "Snappy architectural deceleration for button, tab, link, and track-switch transitions."
+      },
+      {
+        "name": "duration-fast",
+        "value": "150ms",
+        "purpose": "Micro-interactions: color, border, background hover shifts, and button active press."
+      },
+      {
+        "name": "duration-med",
+        "value": "240ms",
+        "purpose": "Active SVG track-line stroke and opacity transitions in the Track-Switch Packet Router."
+      },
+      {
+        "name": "track-flow",
+        "value": "1.1s linear infinite",
+        "purpose": "Continuous dashed stroke-dashoffset flow along the active packet routing path in .track-svg."
+      },
+      {
+        "name": "reduced-motion",
+        "value": "0.01ms !important",
+        "purpose": "Global prefers-reduced-motion: reduce override disabling smooth scroll and collapsing all animations and transitions."
+      }
+    ],
+    "breakpoints": [
+      { "name": "docs-toc-hide", "value": "1180px" },
+      { "name": "tablet-wide", "value": "1080px" },
+      { "name": "docs-sidebar-collapse", "value": "860px" },
+      { "name": "nav-drawer", "value": "820px" },
+      { "name": "container-compact", "value": "680px" },
+      { "name": "mobile", "value": "600px" }
+    ]
+  },
+  "components": [
+    {
+      "name": "Signal Primary Button",
+      "kind": "button",
+      "refersTo": "button-signal",
+      "description": "High-visibility ochre primary routing CTA paired with dark Prussian navy ink and tactile 1px press feedback.",
+      "html": "<div class=\"ds-btn-row\"><button type=\"button\" class=\"ds-btn ds-btn-signal\">Start the 60s Quickstart</button><button type=\"button\" class=\"ds-btn ds-btn-navy\">Open Documentation Hub</button><button type=\"button\" class=\"ds-btn ds-btn-outline-dark\">Run Locally &rarr;</button></div>",
+      "css": ".ds-btn-row { display: inline-flex; flex-wrap: wrap; gap: 12px; align-items: center; } .ds-btn { display: inline-flex; align-items: center; justify-content: center; gap: 8px; font-family: var(--font-display, \"Archivo\", -apple-system, BlinkMacSystemFont, sans-serif); font-weight: 700; font-size: 0.9rem; line-height: 1; padding: 11px 18px; border-radius: var(--radius-xs, 2px); border: 1.5px solid transparent; cursor: pointer; white-space: nowrap; transition: background 150ms cubic-bezier(0.16, 1, 0.3, 1), color 150ms cubic-bezier(0.16, 1, 0.3, 1), border-color 150ms cubic-bezier(0.16, 1, 0.3, 1), transform 150ms cubic-bezier(0.16, 1, 0.3, 1); } .ds-btn:active { transform: translateY(1px); } .ds-btn:focus-visible { outline: 2.5px solid var(--signal-ochre, #f0b429); outline-offset: 2px; } .ds-btn-signal { background: var(--signal-ochre, #f0b429); color: var(--signal-ochre-ink, #102340); border-color: var(--signal-ochre, #f0b429); } .ds-btn-signal:hover { background: var(--signal-ochre-hover, #f7c64d); border-color: var(--signal-ochre-hover, #f7c64d); color: var(--navy-950, #091426); } .ds-btn-navy { background: var(--navy-900, #102340); color: #ffffff; border-color: var(--navy-900, #102340); } .ds-btn-navy:hover { background: var(--navy-800, #173157); border-color: var(--navy-800, #173157); } .ds-btn-outline-dark { background: var(--surface, #ffffff); color: var(--navy-900, #102340); border-color: var(--rule-strong, #9fb0c6); } .ds-btn-outline-dark:hover { background: var(--platform, #eef1f5); border-color: var(--navy-900, #102340); }"
+    },
+    {
+      "name": "Documentation Chapter Search Input",
+      "kind": "input",
+      "refersTo": "docs-search-input",
+      "description": "Compact 2px-radius sidebar chapter filter input with Prussian navy border and soft ochre focus halo.",
+      "html": "<div class=\"ds-search-box\"><label for=\"ds-chapter-filter\" class=\"ds-search-label\">Filter chapters</label><input id=\"ds-chapter-filter\" class=\"ds-search-input\" type=\"search\" placeholder=\"Filter chapters…\" value=\"TupleMerge\"></div>",
+      "css": ".ds-search-box { display: grid; gap: 6px; max-width: 260px; font-family: var(--font-body, \"Source Sans 3\", -apple-system, BlinkMacSystemFont, sans-serif); } .ds-search-label { font-family: var(--font-mono, \"Chivo Mono\", ui-monospace, monospace); font-size: 0.76rem; font-weight: 700; text-transform: uppercase; letter-spacing: 0.06em; color: var(--ink-600, #46576e); } .ds-search-input { width: 100%; box-sizing: border-box; font-family: var(--font-body, \"Source Sans 3\", -apple-system, BlinkMacSystemFont, sans-serif); font-size: 0.9rem; padding: 8px 11px; background: var(--surface, #ffffff); border: 1px solid var(--rule-strong, #9fb0c6); border-radius: var(--radius-xs, 2px); color: var(--ink-900, #0f1c2e); caret-color: var(--signal-blue, #18519c); transition: border-color 150ms cubic-bezier(0.16, 1, 0.3, 1), box-shadow 150ms cubic-bezier(0.16, 1, 0.3, 1); } .ds-search-input:hover { border-color: var(--navy-900, #102340); } .ds-search-input:focus, .ds-search-input:focus-visible { outline: none; border-color: var(--navy-900, #102340); box-shadow: 0 0 0 2px rgba(240, 180, 41, 0.45); }"
+    },
+    {
+      "name": "Station Header Navigation",
+      "kind": "nav",
+      "refersTo": "header-bar",
+      "description": "Sticky 64px Prussian navy station masthead with inline turnout emblem, ochre active rail, and signal quickstart CTA.",
+      "html": "<header class=\"ds-header\"><div class=\"ds-header-inner\"><a class=\"ds-brand\" href=\"#overview\"><span class=\"ds-emblem\" aria-hidden=\"true\"><svg viewBox=\"0 0 24 24\" width=\"18\" height=\"18\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2.2\" stroke-linecap=\"square\"><path d=\"M2 8h20\" stroke=\"#ffffff\"/><path d=\"M9 8l5 9h8\" stroke=\"#c82829\"/><circle cx=\"9\" cy=\"8\" r=\"2.2\" fill=\"#f0b429\" stroke=\"none\"/></svg></span><span class=\"ds-word\">Spillway</span><span class=\"ds-tag\">v2.0 · VPP</span></a><nav class=\"ds-nav\" aria-label=\"Primary\"><a href=\"#overview\" aria-current=\"page\">Overview</a><a href=\"#101\">DDoS Scrubbing 101</a><a href=\"#docs\">Documentation</a></nav><a class=\"ds-nav-cta\" href=\"#quickstart\">Run in 60s</a></div></header>",
+      "css": ".ds-header { background: var(--navy-900, #102340); border-bottom: 2px solid var(--signal-ochre, #f0b429); color: var(--ink-on-navy, #f3f7fc); height: 64px; } .ds-header-inner { height: 100%; display: flex; align-items: center; justify-content: space-between; gap: 18px; padding: 0 20px; } .ds-brand { display: inline-flex; align-items: center; gap: 10px; color: var(--ink-on-navy, #f3f7fc); text-decoration: none; } .ds-brand:hover { color: #ffffff; } .ds-brand:focus-visible, .ds-nav a:focus-visible, .ds-nav-cta:focus-visible { outline: 2.5px solid var(--signal-ochre, #f0b429); outline-offset: 2px; } .ds-emblem { width: 30px; height: 30px; display: inline-flex; align-items: center; justify-content: center; background: var(--navy-950, #091426); border: 1px solid rgba(215, 229, 248, 0.28); border-radius: 2px; } .ds-word { font-family: var(--font-display, \"Archivo\", sans-serif); font-weight: 800; font-size: 1.15rem; letter-spacing: -0.015em; line-height: 1; } .ds-tag { font-family: var(--font-mono, \"Chivo Mono\", monospace); font-size: 0.78rem; font-weight: 500; color: var(--signal-ochre, #f0b429); background: rgba(240, 180, 41, 0.12); border: 1px solid rgba(240, 180, 41, 0.32); padding: 2px 8px; border-radius: 2px; } .ds-nav { display: flex; align-items: center; gap: 4px; } .ds-nav a { color: var(--ink-on-navy-muted, #afc2dc); text-decoration: none; font-family: var(--font-display, \"Archivo\", sans-serif); font-size: 0.9rem; font-weight: 600; padding: 8px 12px; border-radius: 2px; transition: color 150ms cubic-bezier(0.16, 1, 0.3, 1), background 150ms cubic-bezier(0.16, 1, 0.3, 1); } .ds-nav a:hover, .ds-nav a[aria-current=\"page\"] { color: #ffffff; background: rgba(255, 255, 255, 0.09); } .ds-nav a[aria-current=\"page\"] { box-shadow: inset 0 -2px 0 var(--signal-ochre, #f0b429); } .ds-nav-cta { display: inline-flex; align-items: center; font-family: var(--font-display, \"Archivo\", sans-serif); font-weight: 700; font-size: 0.82rem; line-height: 1; padding: 7px 12px; border-radius: 2px; background: var(--signal-ochre, #f0b429); color: var(--navy-900, #102340); text-decoration: none; transition: background 150ms cubic-bezier(0.16, 1, 0.3, 1), transform 150ms cubic-bezier(0.16, 1, 0.3, 1); } .ds-nav-cta:hover { background: var(--signal-ochre-hover, #f7c64d); color: var(--navy-950, #091426); } .ds-nav-cta:active { transform: translateY(1px); }"
+    },
+    {
+      "name": "Semantic Verdict & Provenance Stamps",
+      "kind": "chip",
+      "refersTo": "stamp-drop",
+      "description": "Tabular Chivo Mono stamps strictly encoding RFC provenance, active drop verdicts, clean permits, and challenge modes.",
+      "html": "<div class=\"ds-stamp-strip\"><span class=\"ds-stamp ds-stamp-drop\">DROP · 1:1000</span><span class=\"ds-stamp ds-stamp-ochre\">SYN COOKIE</span><span class=\"ds-stamp ds-stamp-clean\">PERMIT</span><span class=\"ds-stamp ds-stamp-blue\">RFC 8955</span><span class=\"ds-stamp ds-stamp-navy\">C Scrub Engine</span><span class=\"ds-stamp\">O(SHAPES)</span></div>",
+      "css": ".ds-stamp-strip { display: inline-flex; flex-wrap: wrap; gap: 8px; align-items: center; } .ds-stamp { display: inline-flex; align-items: center; gap: 5px; font-family: var(--font-mono, \"Chivo Mono\", ui-monospace, monospace); font-variant-numeric: tabular-nums; font-size: 0.78rem; font-weight: 600; line-height: 1.2; padding: 3px 8px; border-radius: var(--radius-xs, 2px); border: 1px solid var(--rule, #cfd7e2); background: var(--platform, #eef1f5); color: var(--ink-700, #2c3c52); } .ds-stamp-drop { background: var(--signal-drop-soft, #fdecec); border-color: var(--signal-drop-border, #e7aaaa); color: var(--signal-drop-ink, #961b1c); } .ds-stamp-ochre { background: var(--signal-ochre-soft, #fef6df); border-color: var(--signal-ochre-border, #d89b12); color: #704b00; } .ds-stamp-clean { background: var(--signal-clean-soft, #e6f4ec); border-color: var(--signal-clean-border, #a3d5b9); color: var(--signal-clean-ink, #0f5132); } .ds-stamp-blue { background: var(--signal-blue-soft, #eaf1fb); border-color: var(--signal-blue-border, #b6cdec); color: var(--signal-blue, #18519c); } .ds-stamp-navy { background: var(--navy-900, #102340); border-color: var(--navy-700, #234473); color: var(--ink-on-navy, #f3f7fc); }"
+    },
+    {
+      "name": "Full-Border Hardware Callout",
+      "kind": "card",
+      "refersTo": "callout-warn",
+      "description": "Flat four-sided 1px-bordered documentation callout led by an uppercase semantic stamp—never a left-only stripe.",
+      "html": "<aside class=\"ds-callout ds-callout-warn\"><div class=\"ds-callout-head\"><span class=\"ds-callout-stamp\">HARDWARE LAB FINDING</span><span>Why <code>num-rx-desc 4096</code> beats <code>8192</code> at 1M rules</span></div><p class=\"ds-callout-body\">Oversized RX descriptor rings evict the TupleMerge bihash table from last-level cache, turning every per-rule counter write into a cache miss.</p></aside>",
+      "css": ".ds-callout { padding: 15px 18px; border-radius: var(--radius-xs, 2px); border: 1px solid var(--rule-strong, #9fb0c6); background: var(--ground, #f8f9fa); color: var(--ink-900, #0f1c2e); font-family: var(--font-body, \"Source Sans 3\", -apple-system, BlinkMacSystemFont, sans-serif); font-size: 0.96rem; line-height: 1.58; } .ds-callout-warn { background: var(--signal-ochre-soft, #fef6df); border-color: var(--signal-ochre-border, #d89b12); } .ds-callout-head { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; font-family: var(--font-display, \"Archivo\", sans-serif); font-weight: 700; font-size: 0.92rem; color: #6e4800; margin-bottom: 6px; } .ds-callout-stamp { font-family: var(--font-mono, \"Chivo Mono\", monospace); font-size: 0.78rem; font-weight: 600; line-height: 1.2; padding: 3px 8px; border-radius: 2px; background: var(--signal-ochre-soft, #fef6df); border: 1px solid var(--signal-ochre-border, #d89b12); color: #704b00; } .ds-callout-head code { font-family: var(--font-mono, \"Chivo Mono\", monospace); font-size: 0.84em; background: var(--platform, #eef1f5); border: 1px solid var(--rule, #cfd7e2); padding: 1px 5px; border-radius: 2px; color: var(--navy-900, #102340); } .ds-callout-body { margin: 0; }"
+    },
+    {
+      "name": "60-Second Quickstart Rail",
+      "kind": "custom",
+      "refersTo": "quickstart-rail",
+      "description": "Signature dark Prussian-deep command switcher allowing instant mode toggling and one-click CLI copy inside the hero masthead.",
+      "html": "<div class=\"ds-qs-rail\"><div class=\"ds-qs-tabs\" role=\"tablist\"><button type=\"button\" class=\"ds-qs-tab\" role=\"tab\" aria-selected=\"true\"><span>Demo Simulator</span><span class=\"ds-qs-time\">15s</span></button><button type=\"button\" class=\"ds-qs-tab\" role=\"tab\" aria-selected=\"false\"><span>Docker + GoBGP</span><span class=\"ds-qs-time\">60s</span></button><button type=\"button\" class=\"ds-qs-tab\" role=\"tab\" aria-selected=\"false\"><span>Build VPP Plugin</span><span class=\"ds-qs-time\">CMake</span></button></div><div class=\"ds-qs-body\"><div class=\"ds-qs-row\"><pre class=\"ds-qs-cmd\">git clone https://github.com/metajar/spillway.git &amp;&amp; cd spillway\npython3 -m webui --backend mock --demo --user admin --password changeme</pre><button type=\"button\" class=\"ds-copy-btn\">Copy</button></div><div class=\"ds-qs-note\"><span>Opens live simulator at <code>http://127.0.0.1:8080</code> with active counters and Packet Lab.</span></div></div></div>",
+      "css": ".ds-qs-rail { background: var(--navy-950, #091426); border: 1px solid rgba(215, 229, 248, 0.28); border-radius: var(--radius-sm, 4px); overflow: hidden; color: var(--ink-on-navy, #f3f7fc); } .ds-qs-tabs { display: flex; align-items: stretch; border-bottom: 1px solid rgba(215, 229, 248, 0.16); background: rgba(255, 255, 255, 0.03); } .ds-qs-tab { flex: 1; background: transparent; border: 0; border-right: 1px solid rgba(215, 229, 248, 0.16); color: var(--ink-on-navy-muted, #afc2dc); font-family: var(--font-display, \"Archivo\", sans-serif); font-weight: 700; font-size: 0.82rem; padding: 10px 12px; cursor: pointer; display: flex; align-items: center; justify-content: center; gap: 7px; transition: background 150ms cubic-bezier(0.16, 1, 0.3, 1), color 150ms cubic-bezier(0.16, 1, 0.3, 1); } .ds-qs-tab:last-child { border-right: 0; } .ds-qs-tab:hover { color: #ffffff; background: rgba(255, 255, 255, 0.06); } .ds-qs-tab[aria-selected=\"true\"] { background: var(--signal-ochre, #f0b429); color: var(--navy-950, #091426); } .ds-qs-tab:focus-visible, .ds-copy-btn:focus-visible { outline: 2.5px solid var(--signal-ochre, #f0b429); outline-offset: -2px; } .ds-qs-time { font-family: var(--font-mono, \"Chivo Mono\", monospace); font-variant-numeric: tabular-nums; font-size: 0.76rem; opacity: 0.85; } .ds-qs-body { padding: 14px 16px; } .ds-qs-row { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; } .ds-qs-cmd { margin: 0; font-family: var(--font-mono, \"Chivo Mono\", monospace); font-variant-numeric: tabular-nums; font-size: 0.82rem; line-height: 1.55; color: #f8fafc; white-space: pre-wrap; word-break: break-word; flex: 1; } .ds-copy-btn { background: rgba(255, 255, 255, 0.08); border: 1px solid rgba(215, 229, 248, 0.28); color: #ffffff; font-family: var(--font-mono, \"Chivo Mono\", monospace); font-size: 0.76rem; font-weight: 600; padding: 5px 11px; border-radius: 2px; cursor: pointer; transition: background 150ms cubic-bezier(0.16, 1, 0.3, 1), color 150ms cubic-bezier(0.16, 1, 0.3, 1); } .ds-copy-btn:hover { background: var(--signal-ochre, #f0b429); border-color: var(--signal-ochre, #f0b429); color: var(--navy-950, #091426); } .ds-copy-btn:active { background: var(--signal-clean, #157347); border-color: var(--signal-clean, #157347); color: #ffffff; } .ds-qs-note { margin-top: 10px; font-family: var(--font-body, \"Source Sans 3\", sans-serif); font-size: 0.84rem; color: var(--ink-on-navy-muted, #afc2dc); } .ds-qs-note code { font-family: var(--font-mono, \"Chivo Mono\", monospace); color: var(--signal-ochre, #f0b429); font-size: 0.8rem; }"
+    }
+  ],
+  "narrative": {
+    "northStar": "The Signal Track Schedule",
+    "overview": "Spillway routes hostile volumetric surges off the clean mainline onto isolated drop sidings while legitimate traffic runs on time. Its public site and technical documentation hub (`pubhtml/`) translate that exact packet-switching discipline into the visual grammar of a European railway departure board and track-switching schematic—pairing authoritative Prussian signal navy mastheads with high-visibility ochre routing controls and uncoated daylight paper schedules built for sustained reading.\n\nThe system explicitly rejects the near-black neon cybersecurity shield cliché, glowing radial gradients, boxed marketing hero cards, decorative red accents, and external font or icon CDNs. Every structural surface earns its place as operational evidence: full-bleed departure mastheads, an interactive track-switch routing simulator, unframed live Web UI exhibition plates, paired attack-vector-to-CLI timetables, and zero-dependency self-hosted documentation.",
+    "keyCharacteristics": [
+      "Full-bleed Prussian signal navy (`#102340`) departure mastheads and table headers anchored by crisp `2px` signal-ochre (`#f0b429`) horizontal rails.",
+      "High-legibility uncoated schedule paper (`#f8f9fa`, `#ffffff`, `#eef1f5`) for long-form DDoS scrubbing guides, match matrices, and operational reference tables.",
+      "Strict chromatic discipline: signal crimson (`#c82829`) is reserved exclusively for active drop verdicts, mitigation pressure, and danger callouts.",
+      "Three self-hosted WOFF2 typefaces (`Archivo`, `Source Sans 3`, `Chivo Mono`) with tabular numerals across every CIDR, rule order, counter, and CLI command.",
+      "Architectural micro-radii (`2px` and `4px`), hairline borders, and flat tonal layering—lifting shadows only for real Web UI exhibition plates and the full-resolution lightbox."
+    ],
+    "rules": [
+      {
+        "name": "The Drop-Siding Crimson Rule",
+        "body": "Never use Signal Drop Crimson (`#c82829`) or its soft fill (`#fdecec`) for marketing badges, generic links, or decorative accents; crimson appears exclusively when communicating an active packet drop, mitigation siding, or operational danger alert. Audit test: every crimson pixel on a page maps directly to a drop verdict, drop-siding track path, or `.callout-danger` block.",
+        "section": "colors"
+      },
+      {
+        "name": "The Ochre Signal Rule",
+        "body": "Reserve solid Signal Ochre (`#f0b429`) fills for primary routing actions (`.btn-signal`), the currently selected mode/packet control, the `2px` header/footer departure rail, and `:focus-visible` keyboard outlines—always pairing solid ochre fills with Prussian Navy (`#102340`) or Prussian Deep (`#091426`) ink rather than white text.",
+        "section": "colors"
+      },
+      {
+        "name": "The Daylight Paper vs. Station Navy Rule",
+        "body": "Keep all long-form documentation reading columns and tabular ledgers on light paper grounds (`#ffffff`, `#f8f9fa`, `#eef1f5`); use Prussian navy (`#102340`, `#091426`) only for full-bleed structural mastheads, table header rows, dark CLI/diagram instruments, and the site footer.",
+        "section": "colors"
+      },
+      {
+        "name": "The Tabular Ledger Rule",
+        "body": "Set every CIDR, packet counter, byte offset, rule order, chapter code, and CLI command in `Chivo Mono` with `font-variant-numeric: tabular-nums` so numeric columns align vertically across timetables, code frames, and sidebar lists without horizontal jitter.",
+        "section": "typography"
+      },
+      {
+        "name": "The Ruled-Flat, Lifted-Plate Rule",
+        "body": "Keep timetable rows, roster matrices, callout boxes, learning-path ledgers, and sidebar rails completely shadow-free (`box-shadow: none`), using `1px` `#cfd7e2` / `#9fb0c6` rules to partition space; apply `--shadow-plate` only to real application screenshot exhibition plates.",
+        "section": "elevation"
+      },
+      {
+        "name": "The Full-Perimeter Border Rule",
+        "body": "Frame every callout box (`.callout`, `.callout-warn`, `.callout-danger`, `.callout-info`) with a complete `1px` border on all four sides (`2px` radius) and an uppercase leading `.stamp` in `.callout-head`—never a thick left-only accent bar on a rounded card.",
+        "section": "shapes"
+      }
+    ],
+    "dos": [
+      "Do self-host `Archivo`, `Source Sans 3`, and `Chivo Mono` WOFF2 files in `pubhtml/assets/fonts/` and enable `font-variant-numeric: tabular-nums` on every CLI block, CIDR, counter, and stamp.",
+      "Do pair solid Signal Ochre (`#f0b429`) surfaces exclusively with dark Prussian ink (`#102340` or `#091426`) to guarantee crisp daylight and masthead contrast.",
+      "Do use full `1px` four-sided borders and a leading `.stamp` for documentation callouts (`.callout-warn`, `.callout-danger`, `.callout-info`) instead of left-only accent bars.",
+      "Do keep long-form documentation articles constrained to `72ch` on `#ffffff` plate surfaces with `2.6rem` spacing above `h2` headings and `0.8rem` below.",
+      "Do honor `prefers-reduced-motion: reduce` by disabling smooth scrolling and collapsing track-flow animations and transitions to `0.01ms`.",
+      "Do frame real captured Web UI screenshots inside `.plate-stage` with `--shadow-plate` and wire `data-zoom-img` to `dialog.lightbox` for full 1600×960 inspection."
+    ],
+    "donts": [
+      "Don't use Signal Drop Crimson (`#c82829` or `#fdecec`) for brand decoration, generic call-to-action buttons, or informational badges; keep crimson strictly scoped to drop verdicts and danger callouts.",
+      "Don't introduce dark-mode neon gradients, glowing radial blurs, cyberpunk shields, or floating boxed hero cards inside the Prussian navy masthead.",
+      "Don't exceed the `6px` (`--radius-md`) architectural radius ceiling or apply pill radii (`9999px`) to buttons, stamps, or tabs.",
+      "Don't apply drop shadows to timetable rows, `.roster-grid` cells, `.learning-list` rows, callout boxes, or navigation sidebars.",
+      "Don't load external font CDNs, third-party icon packs, or client-side CSS frameworks; keep `pubhtml/` 100% static, self-hosted, and zero-dependency.",
+      "Don't merge or overwrite the separate Web UI design system in root `DESIGN.md` (`IBM Plex Sans`/`Mono`, `#f5f4f0` stone / `#14191f` slate-ink console) with these public-site tokens."
+    ]
+  }
+}

@@ -1,0 +1,303 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Rules, Offsets, IP Sets &amp; Threat Feeds — Spillway Documentation</title>
+  <meta name="description" content="Authoring Spillway FlowSpec rules: all 12 RFC 8955/8956 match criteria, L3/L4/Payload bit &amp; byte offsets, payload substrings, negation, named IP sets, threat feeds, policing, shadow mode, and all 17 built-in templates.">
+  <link rel="icon" type="image/svg+xml" href="../favicon.svg">
+  <link rel="stylesheet" href="../assets/css/tokens.css">
+  <link rel="stylesheet" href="../assets/css/site.css">
+  <link rel="stylesheet" href="../assets/css/docs.css">
+</head>
+<body>
+  <a class="skip-link" href="#main-content">Skip to main content</a>
+
+  <header class="site-header">
+    <div class="container header-inner">
+      <a class="brand-mark" href="../index.html" aria-label="Spillway home">
+        <span class="brand-emblem" aria-hidden="true">
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="square">
+            <path d="M2 8h20" stroke="#ffffff"/><path d="M9 8l5 9h8" stroke="#c82829"/><circle cx="9" cy="8" r="2.2" fill="#f0b429" stroke="none"/>
+          </svg>
+        </span>
+        <span class="brand-word">Spillway</span>
+        <span class="brand-tag">Docs</span>
+      </a>
+      <nav id="site-nav" class="site-nav" aria-label="Primary navigation">
+        <a href="../index.html">Overview</a>
+        <a href="ddos-scrubbing-101.html">DDoS Scrubbing 101</a>
+        <a href="quickstart.html">Quickstart</a>
+        <a href="index.html">Documentation</a>
+        <a href="reference.html">CLI &amp; Tuning</a>
+      </nav>
+      <div class="header-actions">
+        <a class="btn btn-outline-light btn-sm" href="https://github.com/metajar/spillway" target="_blank" rel="noopener">GitHub</a>
+        <a class="btn btn-signal btn-sm" href="quickstart.html">Run in 60s</a>
+        <button id="nav-toggle" class="nav-toggle" type="button" aria-label="Toggle navigation" aria-expanded="false" aria-controls="site-nav">
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="square">
+            <line x1="3" y1="6" x2="21" y2="6"/><line x1="3" y1="12" x2="21" y2="12"/><line x1="3" y1="18" x2="21" y2="18"/>
+          </svg>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <div class="docs-mobile-bar">
+    <strong style="font-family:var(--font-display); font-size:0.9rem;">04 · Rules, Offsets &amp; IP Sets</strong>
+    <button type="button" id="docs-sidebar-toggle" class="btn btn-outline-dark btn-sm" aria-expanded="false" aria-controls="docs-sidebar">Menu</button>
+  </div>
+
+  <div class="docs-shell">
+    <aside id="docs-sidebar" class="docs-sidebar" aria-label="Documentation chapters">
+      <div class="docs-search-wrap">
+        <label for="docs-search" class="sr-only">Filter documentation pages</label>
+        <input id="docs-search" class="docs-search" type="search" placeholder="Filter chapters…">
+      </div>
+      <div class="docs-nav-group">
+        <div class="docs-nav-title">Getting Started</div>
+        <ul class="docs-nav-list">
+          <li><a href="index.html"><span class="nav-code">00</span> Documentation Hub</a></li>
+          <li><a href="ddos-scrubbing-101.html"><span class="nav-code">01</span> DDoS Scrubbing 101</a></li>
+          <li><a href="quickstart.html"><span class="nav-code">02</span> Quickstarts &amp; Deploy</a></li>
+        </ul>
+      </div>
+      <div class="docs-nav-group">
+        <div class="docs-nav-title">Data Plane &amp; Mitigation</div>
+        <ul class="docs-nav-list">
+          <li><a href="architecture.html"><span class="nav-code">03</span> VPP &amp; TupleMerge</a></li>
+          <li><a href="flowspec-and-rules.html" aria-current="page"><span class="nav-code">04</span> Rules, Offsets &amp; IP Sets</a></li>
+          <li><a href="active-scrubbing.html"><span class="nav-code">05</span> Active Scrub &amp; Packet Lab</a></li>
+        </ul>
+      </div>
+      <div class="docs-nav-group">
+        <div class="docs-nav-title">Automation &amp; Reference</div>
+        <ul class="docs-nav-list">
+          <li><a href="gobgp-and-automation.html"><span class="nav-code">06</span> GoBGP, VIPs &amp; Fleet</a></li>
+          <li><a href="reference.html"><span class="nav-code">07</span> CLI, API &amp; 100G Tuning</a></li>
+        </ul>
+      </div>
+    </aside>
+
+    <main id="main-content" class="docs-main">
+      <article class="docs-article">
+        <nav class="docs-breadcrumb" aria-label="Breadcrumb">
+          <a href="../index.html">Spillway</a>
+          <span>/</span>
+          <a href="index.html">Docs</a>
+          <span>/</span>
+          <span>Rules, Offsets &amp; IP Sets</span>
+        </nav>
+
+        <header class="docs-header">
+          <h1>Rules, Bit/Byte Offsets, IP Sets &amp; Feeds</h1>
+          <p class="docs-lead">Spillway implements every RFC 8955/8956 FlowSpec match type and extends the data plane with arbitrary L3/L4/Payload bit and byte offsets, bounded substring matching, per-field negation, named IP sets, threat feeds, and four actions.</p>
+          <div class="docs-meta-row">
+            <span class="stamp stamp-blue">12 RFC Match Types</span>
+            <span class="stamp stamp-ochre">4 Offset Terms/Rule</span>
+            <span class="stamp stamp-clean">17 Templates</span>
+          </div>
+        </header>
+
+        <h2 id="visual-composer">Four Ways to Author Rules in the Web UI</h2>
+        <p>Clicking <strong>Add Rule</strong> opens Spillway's right slide-over composer while keeping your active ruleset and order numbers visible on the left. Choose whichever authoring flow fits the moment:</p>
+        <ol>
+          <li><strong>Visual Builder:</strong> Full form covering all 12 RFC types, interactive 3-state TCP &amp; fragment bitmask matrices, <code>!not</code> negation pills, byte/bit offsets with presets, policing/redirect fields, shadow/TTL toggles, and a live VPP CLI preview.</li>
+          <li><strong>DDoS Mitigation Templates:</strong> 17 battle-tested templates across Amplification, Rate Limiting, TCP, Fragmentation, Botnet Fingerprinting, Traffic Engineering, Policy, Observability, and Payload Offsets—install in one click or customize before applying.</li>
+          <li><strong>CLI Script &amp; JSON Batch Import:</strong> Paste or upload <code>.cli</code> or <code>.json</code> rulesets, validate with live preview, and install atomically via <code>fastacl_rule_add_batch</code>.</li>
+          <li><strong>Bulk CIDR List Builder:</strong> Paste mixed IPv4 and IPv6 hosts/CIDRs and expand them with shared direction, action, protocol, port, and sample ratio in a single batch.</li>
+        </ol>
+
+        <figure class="doc-figure">
+          <img src="../assets/screenshots/webui-composer.png" alt="Spillway Visual FlowSpec Rule Composer drawer" width="1600" height="960" data-zoom-img>
+          <figcaption>
+            <span>Visual Rule Composer drawer open beside the active Ruleset table so operators never lose sight of existing evaluation precedence.</span>
+            <span class="stamp stamp-navy">Click to zoom</span>
+          </figcaption>
+        </figure>
+
+        <h2 id="actions">Actions, Policing, Shadow Mode &amp; Auto-Expiry</h2>
+        <p>Every rule must declare an explicit <code>action</code> (omitting it is rejected so an observability rule can never silently default to <code>drop</code>):</p>
+
+        <div class="table-scroll">
+          <table class="doc-table">
+            <thead>
+              <tr>
+                <th>Action</th>
+                <th>Behavior &amp; Parameters</th>
+                <th>CLI Example</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td><span class="stamp stamp-drop">drop</span></td>
+                <td>Discards matching packets inline. Action type is carried in the bihash result.</td>
+                <td><code>action drop sample 1000</code></td>
+              </tr>
+              <tr>
+                <td><span class="stamp stamp-ochre">police</span></td>
+                <td>Aggregate token-bucket (<code>rate-pps</code>/<code>burst-pkts</code>, <code>rate-bps</code>/<code>burst-bytes</code>) and/or fair-share <strong>per-source-IP</strong> rate limiter (<code>per-src-pps</code>, <code>per-src-burst</code>).</td>
+                <td><code>action police per-src-pps 250 per-src-burst 500</code></td>
+              </tr>
+              <tr>
+                <td><span class="stamp stamp-blue">redirect</span></td>
+                <td>Rewrites IPv4/IPv6 DSCP (<code>set-dscp 0..63</code>) and/or steers matched packets to an alternate VPP interface (e.g. deep inspection sensor or scavenger queue).</td>
+                <td><code>action redirect set-dscp 8</code></td>
+              </tr>
+              <tr>
+                <td><span class="stamp stamp-clean">permit</span></td>
+                <td>Matches and forwards unchanged—essential for high-precedence VIP allowlists and <code>psample</code> traffic taps.</td>
+                <td><code>action permit sample 1000</code></td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+
+        <p>Two orthogonal modifiers attach to any action:</p>
+        <ul>
+          <li><code>shadow</code> — <strong>Dry-Run Mode:</strong> Evaluates the rule at full line rate and increments hit counters, but forwards packets unchanged. Click <strong>Enforce</strong> in the Web UI to promote a validated shadow rule to active enforcement.</li>
+          <li><code>ttl-sec &lt;seconds&gt;</code> — <strong>Auto-Expiry:</strong> Automatically removes temporary incident mitigations after the countdown finishes (<code>0</code> = permanent).</li>
+        </ul>
+
+        <h2 id="offsets-substr">Arbitrary Byte &amp; Bit Offsets + Payload Substrings</h2>
+        <p>When attackers craft custom UDP floods or abuse specific protocol flags inside L3/L4 headers or payloads, standard 5-tuple rules are too blunt. Spillway lets you attach up to <strong>4 offset terms per rule</strong> anchored to <code>l3</code> (IP header), <code>l4</code> (TCP/UDP/ICMP header), or <code>payload</code> (L4 payload start):</p>
+        <ul>
+          <li><strong>Byte offsets:</strong> Match 1 to 8 bytes with a 64-bit <code>value</code> and optional <code>mask</code>.</li>
+          <li><strong>Bit offsets:</strong> Match arbitrary bit fields (1 to 64 bits) starting at any <code>byte</code> + <code>bit</code> (0–7, MSB-first), including fields that cross byte boundaries (like the 20-bit IPv6 Flow Label).</li>
+          <li><strong>Bounded payload substring:</strong> Match up to 32 bytes anywhere within the first <code>substr-depth</code> bytes (default 256B, max 2048B) without unbounded regex overhead.</li>
+        </ul>
+
+        <div class="code-frame">
+          <div class="code-frame-head">
+            <span>vppctl — Real Offset, Substring, Negation &amp; Header Fingerprint Examples</span>
+            <button type="button" class="copy-btn" data-copy="#cmd-offsets">Copy</button>
+          </div>
+          <pre id="cmd-offsets"># 1. NTP Mode-7 Monlist 4-byte payload offset
+fastacl rule add order 50 proto 17 dst-port 123 \
+  offset payload 0 bytes 4 value 0x1700032a mask 0x07ffffff action drop
+
+# 2. DNS QR=1 (unsolicited response) 1-bit offset at payload byte 2, bit 0
+fastacl rule add order 55 proto 17 dst-port 53 \
+  offset payload 2 bit 0 len 1 value 0x1 action drop
+
+# 3. IPv6 20-bit Flow Label cross-byte bit offset (L3 byte 1, bit 4, len 20)
+fastacl rule add order 60 dst6 2001:db8::/32 \
+  offset l3 1 bit 4 len 20 value 0xabcde action drop
+
+# 4. Bounded payload substring scan (first 256 bytes) in shadow dry-run mode
+fastacl rule add order 70 proto 17 substr "FLOODBOT" substr-depth 256 action drop shadow
+
+# 5. Per-field negation: drop all TCP to web VIP EXCEPT port 443
+fastacl rule add order 45 dst 198.51.100.10/32 proto 6 not dst-port 443 action drop
+
+# 6. Spoofed low-TTL / fixed IP-ID / 802.1Q VLAN filter
+fastacl rule add order 65 dst 198.51.100.0/24 ttl 1-8 vlan 100 action drop</pre>
+        </div>
+
+        <h2 id="ipsets-feeds">Named IP Sets (<code>@set-name</code>) &amp; Threat Feeds</h2>
+        <p>Instead of installing 10,000 individual drop rules for a botnet blocklist—which bloats rule tables and requires updating multiple rules whenever an IP changes—Spillway provides native C-plane <strong>Named IP Sets</strong> (IPv4 and IPv6). Each set hashes entries per prefix length (0–32 for IPv4, 0–128 for IPv6) with a bitmask of populated lengths, so membership lookup runs in <strong>O(distinct prefix lengths in the set)</strong>.</p>
+
+        <div class="code-frame">
+          <div class="code-frame-head">
+            <span>vppctl — Creating and Referencing a Named IP Set</span>
+            <button type="button" class="copy-btn" data-copy="#cmd-ipset">Copy</button>
+          </div>
+          <pre id="cmd-ipset">fastacl ipset create botnet-blocklist
+fastacl ipset add botnet-blocklist 203.0.113.40/32
+fastacl ipset add botnet-blocklist 198.18.0.0/16
+
+# Reference with @name in any rule (supports negation: not src-set @trusted-peers)
+fastacl rule add order 15 src-set @botnet-blocklist action drop
+
+show fastacl ipsets</pre>
+        </div>
+
+        <p>In the <strong>IP Sets &amp; Feeds</strong> tab, you can subscribe to external threat feeds such as <strong>Spamhaus DROP</strong>, <strong>FireHOL netsets</strong>, or plain HTTPS/inline CIDR lists. Syncing a feed atomically reconciles the target VPP IP set, and sets referenced by active rules are protected against accidental deletion.</p>
+
+        <figure class="doc-figure">
+          <img src="../assets/screenshots/webui-ipsets.png" alt="Spillway Named IP Sets and Threat Feed Subscriptions screen" width="1600" height="960" data-zoom-img>
+          <figcaption>
+            <span>Managing dynamic <code>@botnet-blocklist</code> entries and subscribing to Spamhaus DROP / FireHOL / air-gapped inline CIDR feeds.</span>
+            <span class="stamp stamp-navy">Click to zoom</span>
+          </figcaption>
+        </figure>
+
+        <h2 id="templates">All 17 Built-In DDoS Mitigation Templates</h2>
+        <p>Available in the Web UI Rule Composer under <strong>Templates</strong> and via <code>GET /api/templates</code>:</p>
+
+        <div class="table-scroll">
+          <table class="doc-table">
+            <thead>
+              <tr>
+                <th>Template ID</th>
+                <th>Category</th>
+                <th>What It Mitigates</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr><td><code>dns-amp</code></td><td>Amplification</td><td>Reflected DNS responses (<code>src-port 53</code>) above 512 bytes.</td></tr>
+              <tr><td><code>ntp-amp</code></td><td>Amplification</td><td>High-volume NTP amplification from UDP <code>src-port 123</code>.</td></tr>
+              <tr><td><code>memcached-amp</code></td><td>Amplification</td><td>UDP Memcached reflection on port <code>11211</code> (src or dst).</td></tr>
+              <tr><td><code>udp-per-src-police</code></td><td>Rate Limiting</td><td>Fair-share per-source UDP rate limit (250 pps, 500 burst).</td></tr>
+              <tr><td><code>icmp-policer</code></td><td>Rate Limiting</td><td>Caps ICMP echo requests to 500 pps / 1000 pkt burst.</td></tr>
+              <tr><td><code>syn-flood</code></td><td>TCP</td><td>TCP SYN-only drop on HTTPS with 900s auto-expire TTL.</td></tr>
+              <tr><td><code>rst-flood</code></td><td>TCP</td><td>Drops TCP RST flood (<code>value 0x04, mask 0x04</code>).</td></tr>
+              <tr><td><code>ip-frag-flood</code></td><td>Fragmentation</td><td>Drops non-initial IP fragments (<code>flags 0x02, mask 0x06</code>).</td></tr>
+              <tr><td><code>low-ttl-spoof</code></td><td>Botnet Fingerprint</td><td>Drops anomalous low-TTL (<code>1-8</code>) spoofed flood packets.</td></tr>
+              <tr><td><code>dscp-remark-scavenger</code></td><td>Traffic Engineering</td><td>Remarks suspicious bulk UDP flows to Scavenger DSCP 8 (CS1).</td></tr>
+              <tr><td><code>allow-only-https</code></td><td>Policy</td><td>Drops all TCP to web VIP except 443 via <code>not dst-port 443</code>.</td></tr>
+              <tr><td><code>vip-allowlist</code></td><td>Policy</td><td>Order 10 high-precedence <code>permit</code> for trusted sources.</td></tr>
+              <tr><td><code>psample-tap</code></td><td>Observability</td><td>Permits matching traffic while tapping 1:1000 to <code>psample</code> group 1.</td></tr>
+              <tr><td><code>ntp-monlist-sig</code></td><td>Payload Offset</td><td>4-byte payload offset matching NTP mode-7 monlist <code>0x1700032a</code>.</td></tr>
+              <tr><td><code>dns-qr-bit-flood</code></td><td>Payload Offset</td><td>1-bit payload offset matching unsolicited DNS <code>QR=1</code> responses.</td></tr>
+              <tr><td><code>ipv6-flow-label</code></td><td>Payload Offset</td><td>Cross-byte 20-bit IPv6 Flow Label match at L3 byte 1 bit 4.</td></tr>
+              <tr><td><code>payload-substr-sig</code></td><td>Payload Offset</td><td>Bounded 256B payload substring scan in <code>shadow</code> dry-run mode.</td></tr>
+            </tbody>
+          </table>
+        </div>
+
+        <nav class="docs-pager" aria-label="Chapter pagination">
+          <a class="pager-link" href="architecture.html">
+            <span class="pager-dir">&larr; Previous</span>
+            <span class="pager-title">03 · VPP &amp; TupleMerge</span>
+          </a>
+          <a class="pager-link next" href="active-scrubbing.html">
+            <span class="pager-dir">Next &rarr;</span>
+            <span class="pager-title">05 · Active Scrub &amp; Packet Lab</span>
+          </a>
+        </nav>
+      </article>
+    </main>
+
+    <aside class="docs-toc" aria-label="On this page">
+      <div class="toc-heading">On this page</div>
+      <ul class="toc-list">
+        <li><a href="#visual-composer">4 Authoring Flows</a></li>
+        <li><a href="#actions">Actions, Shadow &amp; TTL</a></li>
+        <li><a href="#offsets-substr">Bit/Byte Offsets &amp; Substrings</a></li>
+        <li><a href="#ipsets-feeds">Named IP Sets &amp; Feeds</a></li>
+        <li><a href="#templates">17 Built-In Templates</a></li>
+      </ul>
+    </aside>
+  </div>
+
+  <footer class="site-footer site-footer-compact">
+    <div class="container">
+      <div class="footer-compact-inner">
+        <span>Spillway Documentation · Apache License 2.0</span>
+        <span class="mono">spillway.henrynetworks.com</span>
+      </div>
+    </div>
+  </footer>
+
+  <dialog id="img-lightbox" class="lightbox" aria-label="Full resolution screenshot preview">
+    <div class="lightbox-bar">
+      <strong id="lightbox-title" style="font-family:var(--font-display); font-size:0.95rem;">Spillway Web UI</strong>
+      <button type="button" id="lightbox-close" class="btn btn-signal btn-sm">Close</button>
+    </div>
+    <div id="lightbox-body" class="lightbox-body"></div>
+  </dialog>
+
+  <script type="module" src="../assets/js/site.js"></script>
+</body>
+</html>

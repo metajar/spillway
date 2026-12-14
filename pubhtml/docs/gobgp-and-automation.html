@@ -1,0 +1,218 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>GoBGP, Autonomous VIP Mitigation &amp; Fleet Ops: Spillway Documentation</title>
+  <meta name="description" content="Operate Spillway with live GoBGP v4.12.0 unicast diversion and RFC 8955/8956 FlowSpec, autonomous per-VIP anomaly mitigation, snapshots &amp; rollback, multi-node cluster fleet sync, RBAC, audit logging, and Prometheus metrics.">
+  <link rel="icon" type="image/svg+xml" href="../favicon.svg">
+  <link rel="stylesheet" href="../assets/css/tokens.css">
+  <link rel="stylesheet" href="../assets/css/site.css">
+  <link rel="stylesheet" href="../assets/css/docs.css">
+</head>
+<body>
+  <a class="skip-link" href="#main-content">Skip to main content</a>
+
+  <header class="site-header">
+    <div class="container header-inner">
+      <a class="brand-mark" href="../index.html" aria-label="Spillway home">
+        <span class="brand-emblem" aria-hidden="true">
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="square">
+            <path d="M2 8h20" stroke="#ffffff"/><path d="M9 8l5 9h8" stroke="#c82829"/><circle cx="9" cy="8" r="2.2" fill="#f0b429" stroke="none"/>
+          </svg>
+        </span>
+        <span class="brand-word">Spillway</span>
+        <span class="brand-tag">Docs</span>
+      </a>
+      <nav id="site-nav" class="site-nav" aria-label="Primary navigation">
+        <a href="../index.html">Overview</a>
+        <a href="ddos-scrubbing-101.html">DDoS Scrubbing 101</a>
+        <a href="quickstart.html">Quickstart</a>
+        <a href="index.html">Documentation</a>
+        <a href="reference.html">CLI &amp; Tuning</a>
+      </nav>
+      <div class="header-actions">
+        <a class="btn btn-outline-light btn-sm" href="https://github.com/metajar/spillway" target="_blank" rel="noopener">GitHub</a>
+        <a class="btn btn-signal btn-sm" href="quickstart.html">Run in 60s</a>
+        <button id="nav-toggle" class="nav-toggle" type="button" aria-label="Toggle navigation" aria-expanded="false" aria-controls="site-nav">
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="square">
+            <line x1="3" y1="6" x2="21" y2="6"/><line x1="3" y1="12" x2="21" y2="12"/><line x1="3" y1="18" x2="21" y2="18"/>
+          </svg>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <div class="docs-mobile-bar">
+    <strong style="font-family:var(--font-display); font-size:0.9rem;">06 · GoBGP, VIPs &amp; Fleet</strong>
+    <button type="button" id="docs-sidebar-toggle" class="btn btn-outline-dark btn-sm" aria-expanded="false" aria-controls="docs-sidebar">Menu</button>
+  </div>
+
+  <div class="docs-shell">
+    <aside id="docs-sidebar" class="docs-sidebar" aria-label="Documentation chapters">
+      <div class="docs-search-wrap">
+        <label for="docs-search" class="sr-only">Filter documentation pages</label>
+        <input id="docs-search" class="docs-search" type="search" placeholder="Filter chapters…">
+      </div>
+      <div class="docs-nav-group">
+        <div class="docs-nav-title">Getting Started</div>
+        <ul class="docs-nav-list">
+          <li><a href="index.html"><span class="nav-code">00</span> Documentation Hub</a></li>
+          <li><a href="ddos-scrubbing-101.html"><span class="nav-code">01</span> DDoS Scrubbing 101</a></li>
+          <li><a href="quickstart.html"><span class="nav-code">02</span> Quickstarts &amp; Deploy</a></li>
+        </ul>
+      </div>
+      <div class="docs-nav-group">
+        <div class="docs-nav-title">Data Plane &amp; Mitigation</div>
+        <ul class="docs-nav-list">
+          <li><a href="architecture.html"><span class="nav-code">03</span> VPP &amp; TupleMerge</a></li>
+          <li><a href="flowspec-and-rules.html"><span class="nav-code">04</span> Rules, Offsets &amp; IP Sets</a></li>
+          <li><a href="active-scrubbing.html"><span class="nav-code">05</span> Active Scrub &amp; Packet Lab</a></li>
+        </ul>
+      </div>
+      <div class="docs-nav-group">
+        <div class="docs-nav-title">Automation &amp; Reference</div>
+        <ul class="docs-nav-list">
+          <li><a href="gobgp-and-automation.html" aria-current="page"><span class="nav-code">06</span> GoBGP, VIPs &amp; Fleet</a></li>
+          <li><a href="reference.html"><span class="nav-code">07</span> CLI, API &amp; 100G Tuning</a></li>
+        </ul>
+      </div>
+    </aside>
+
+    <main id="main-content" class="docs-main">
+      <article class="docs-article">
+        <nav class="docs-breadcrumb" aria-label="Breadcrumb">
+          <a href="../index.html">Spillway</a>
+          <span>/</span>
+          <a href="index.html">Docs</a>
+          <span>/</span>
+          <span>GoBGP, VIPs &amp; Fleet Operations</span>
+        </nav>
+
+        <header class="docs-header">
+          <h1>GoBGP, Autonomous VIP Mitigation &amp; Fleet Operations</h1>
+          <p class="docs-lead">Automate on-demand BGP diversion, announce and ingest RFC 8955/8956 FlowSpec routes, trigger per-VIP mitigations with 1-click withdrawal, synchronize multi-node scrubber clusters, and scrape Prometheus telemetry.</p>
+          <div class="docs-meta-row">
+            <span class="stamp stamp-ochre">GoBGP v4.12.0</span>
+            <span class="stamp stamp-drop">Autonomous VIPs</span>
+            <span class="stamp stamp-navy">Cluster &amp; RBAC</span>
+          </div>
+        </header>
+
+        <h2 id="gobgp-modes">Live GoBGP Integration Modes</h2>
+        <p>Spillway integrates directly with <strong>GoBGP v4.12.0</strong> over gRPC (default <code>127.0.0.1:50051</code>) and supports four startup modes via <code>--gobgp-mode</code> (or <code>FASTACL_GOBGP_MODE</code>):</p>
+        <ul>
+          <li><code>managed</code> (<code>--gobgp-managed</code>): Spillway spawns and supervises its own local <code>gobgpd</code> process using <code>--gobgp-asn</code>, <code>--gobgp-router-id</code>, and <code>--gobgp-listen-port</code> (179 when root).</li>
+          <li><code>live</code>: Connects to an already-running <code>gobgpd</code> daemon (used by the all-in-one Docker image entrypoint or an external route server).</li>
+          <li><code>mock</code>: In-memory GoBGP simulator for lab/demo testing without TCP/179 peers.</li>
+          <li><code>auto</code> (default): Uses <code>mock</code> with <code>--backend mock</code> and <code>live</code> with <code>--backend vpp</code>.</li>
+        </ul>
+
+        <p>On startup, Spillway automatically reconciles all saved BGP neighbors and per-peer export policies from SQLite into GoBGP.</p>
+
+        <h2 id="vip-automation">Protected VIP Profiles &amp; Autonomous Incident Response</h2>
+        <p>In the <strong>VIPs &amp; BGP</strong> tab, define a profile for each critical customer prefix or ingress VIP (for example <code>198.51.100.10/32</code>) with three independent anomaly thresholds:</p>
+        <ul>
+          <li><strong>PPS Threshold</strong> (e.g. <code>250,000 pps</code>)</li>
+          <li><strong>L1 BPS Threshold</strong> (e.g. <code>2,000,000,000 bps</code>)</li>
+          <li><strong>Drop Ratio Threshold</strong> (e.g. <code>0.30</code>: 30% dropped share)</li>
+        </ul>
+        <p>When a VIP crosses its threshold, Spillway logs an active entry in the <strong>DDoS Incident Timeline</strong> and executes the profile's chosen automated actions: enabling <strong>SYN Cookies</strong>, <strong>DNS TC=1</strong>, or <strong>UDP Knock</strong>, installing a TTL-scoped per-source policer, and/or announcing a <strong>GoBGP unicast diversion route</strong> (<code>/32</code> with configured next-hop and community) to selected peers. When the flood ends, clicking <strong>Resolve &amp; Withdraw</strong> tears down every auto-installed rule and withdraws the BGP announcement cleanly in one atomic step.</p>
+
+        <figure class="doc-figure">
+          <img src="../assets/screenshots/webui-vips-bgp.png" alt="Spillway Protected VIPs, active DDoS Incident Timeline, and live GoBGP Daemon Status" width="1600" height="960" data-zoom-img>
+          <figcaption>
+            <span>Active DDoS incident on <code>edge-https-vip</code> showing auto-applied SYN Cookie, per-source policer, GoBGP diversion route (<code>65001:666</code>), 1-click Resolve &amp; Withdraw, and live GoBGP daemon status.</span>
+            <span class="stamp stamp-navy">Click to zoom</span>
+          </figcaption>
+        </figure>
+
+        <h2 id="bgp-flowspec">Bidirectional BGP FlowSpec (RFC 8955 / 8956)</h2>
+        <p>Spillway acts as both a <strong>FlowSpec publisher</strong> and a <strong>FlowSpec consumer</strong>:</p>
+        <ul>
+          <li><strong>Announce Upstream:</strong> Use the visual GoBGP FlowSpec Rule Builder (with quick presets for DNS Amp, NTP Monlist, TCP SYN Flood, CLDAP, and Memcached) to push RFC 8955/8956 <code>Discard</code>, <code>Rate-Limit</code>, or <code>Mark DSCP</code> routes to specific GoBGP peers, optionally enforcing the exact same rule locally in VPP at the same time.</li>
+          <li><strong>Ingest Downstream (Sync RIB &rarr; VPP):</strong> Click <strong>Sync RIB &rarr; VPP</strong> (or automate <code>POST /api/bgp/flowspec/sync</code> / <code>POST /api/bgp/flowspec/ingest</code>) to translate FlowSpec routes received from upstream controllers like <strong>FastNetMon</strong> or <strong>ExaBGP</strong> directly into VPP FastACL rules, tagged with <code>source: flowspec</code> and their originating NLRI.</li>
+        </ul>
+
+        <h2 id="snapshots-fleet">Snapshots, Multi-Node Cluster Sync &amp; RBAC</h2>
+        <h3>1-Click Snapshots &amp; Rollback</h3>
+        <p>Before making major policy changes or responding to an incident, create a named checkpoint in SQLite (<code>POST /api/snapshots</code>). Restoring a snapshot atomically replays the saved ruleset, IP sets, and active scrubbing settings back into VPP.</p>
+
+        <h3>Multi-Node Cluster Fleet Sync</h3>
+        <p>Running multiple edge and core scrubbing boxes? Register peer Spillway nodes (Base URL + Bearer API token) under <strong>Engine &amp; Admin</strong> and click <strong>Sync Fleet Now</strong> (<code>POST /api/cluster/sync</code>) to push your authoritative ruleset, IP sets, and active scrub config across every scrubber in parallel.</p>
+
+        <h3>RBAC, Bearer API Tokens &amp; Immutable Audit Log</h3>
+        <p>Spillway enforces three role tiers across both browser sessions (HMAC-SHA256 signed <code>HttpOnly</code> cookies) and REST API clients (<code>Authorization: Bearer facl_...</code> or HTTP Basic):</p>
+        <ul>
+          <li><code>viewer</code>: Read-only access to rules, telemetry, tuples, datapath, and Prometheus <code>/metrics</code>.</li>
+          <li><code>operator</code>: Full rule authoring, reordering, active scrubbing toggles, IP sets, BGP diversion, snapshots, and Packet Lab.</li>
+          <li><code>admin</code>: All operator permissions plus RBAC user management, API token issuance/revocation, cluster node registration, and full audit review.</li>
+        </ul>
+        <p>Every mutating action is written to an immutable SQLite <strong>Operator Audit Log</strong> recording timestamp, actor username, role, action, and target.</p>
+
+        <h2 id="prometheus">Prometheus &amp; Grafana Observability</h2>
+        <p>Spillway exposes native Prometheus metrics at <code>GET /metrics</code> (authenticated with a read-only <code>viewer</code> Bearer token or Basic Auth) covering aggregate processed/dropped packets, bytes, PPS, L3/L1 bps, policed/per-src/shadow/redirect totals, active SYN cookie / DNS TC=1 / UDP knock counters, per-rule counters, and TupleMerge tuple counts:</p>
+
+        <div class="code-frame">
+          <div class="code-frame-head">
+            <span>prometheus.yml: Scrape Configuration</span>
+            <button type="button" class="copy-btn" data-copy="#cmd-prom">Copy</button>
+          </div>
+          <pre id="cmd-prom">scrape_configs:
+  - job_name: spillway_scrubbers
+    scrape_interval: 5s
+    metrics_path: /metrics
+    authorization:
+      type: Bearer
+      credentials: "facl_your_viewer_token_here"
+    static_configs:
+      - targets:
+          - "10.0.0.11:8080"
+          - "10.0.0.12:8080"</pre>
+        </div>
+
+        <nav class="docs-pager" aria-label="Chapter pagination">
+          <a class="pager-link" href="active-scrubbing.html">
+            <span class="pager-dir">&larr; Previous</span>
+            <span class="pager-title">05 · Active Scrub &amp; Packet Lab</span>
+          </a>
+          <a class="pager-link next" href="reference.html">
+            <span class="pager-dir">Next &rarr;</span>
+            <span class="pager-title">07 · CLI, API &amp; 100G Tuning</span>
+          </a>
+        </nav>
+      </article>
+    </main>
+
+    <aside class="docs-toc" aria-label="On this page">
+      <div class="toc-heading">On this page</div>
+      <ul class="toc-list">
+        <li><a href="#gobgp-modes">GoBGP Integration Modes</a></li>
+        <li><a href="#vip-automation">Protected VIPs &amp; Incidents</a></li>
+        <li><a href="#bgp-flowspec">Bidirectional FlowSpec</a></li>
+        <li><a href="#snapshots-fleet">Snapshots, Fleet &amp; RBAC</a></li>
+        <li><a href="#prometheus">Prometheus /metrics</a></li>
+      </ul>
+    </aside>
+  </div>
+
+  <footer class="site-footer site-footer-compact">
+    <div class="container">
+      <div class="footer-compact-inner">
+        <span>Spillway Documentation · Apache License 2.0</span>
+        <span class="mono">spillway.henrynetworks.com</span>
+      </div>
+    </div>
+  </footer>
+
+  <dialog id="img-lightbox" class="lightbox" aria-label="Full resolution screenshot preview">
+    <div class="lightbox-bar">
+      <strong id="lightbox-title" style="font-family:var(--font-display); font-size:0.95rem;">Spillway Web UI</strong>
+      <button type="button" id="lightbox-close" class="btn btn-signal btn-sm">Close</button>
+    </div>
+    <div id="lightbox-body" class="lightbox-body"></div>
+  </dialog>
+
+  <script type="module" src="../assets/js/site.js"></script>
+</body>
+</html>
