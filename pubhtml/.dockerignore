@@ -2,4 +2,3 @@
 *.log
 Dockerfile
 .dockerignore
-nginx.conf
