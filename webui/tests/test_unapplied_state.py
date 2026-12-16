@@ -18,7 +18,7 @@ from test_recovery_routes import _as_role
 from test_security import HttpClient, basic
 from webui import __main__ as webui_main
 from webui.backend import BackendError, RecoveryRequiredError, VPPBackend
-from webui.models import ActionSpec, RuleSpec
+from webui.models import ActionSpec, RuleSpec, ValidationError
 from webui.server import OPEN_CHOICE_KEY, FastACLWebServer
 from webui.storage import ControlPlaneStore
 
@@ -879,6 +879,33 @@ def test_a_recovery_after_a_restart_brings_back_all_saved_entries(start, option)
         assert _saved_entries(api) == {"bl": sorted(FIVE)}
 
     start(vpp, go_on)
+
+
+def test_a_recovery_vpp_refuses_leaves_the_entries_of_the_live_sets(start, monkeypatch):
+    """The connection was lost, not VPP: the set still has the one entry added before the restart."""
+    vpp = _open_choice(start)
+    store = ControlPlaneStore(start.db)
+    state = store.load_kv("desired_state")
+    state["ipsets"].append({"name": "bad", "entries": ["nonsense"]})
+    store.save_kv("desired_state", state)
+    store.close()
+
+    def reconnect(desired):
+        try:
+            vpp.reconcile(desired)
+        except ValidationError as exc:
+            return {"error": str(exc)}  # as VPPBackend does
+
+    monkeypatch.setattr(vpp, "reconnect_and_reconcile", reconnect)
+
+    def act(api):
+        assert _unapplied(api)["ipsets"] == 2
+        api.server.recover_backend()
+        assert "nonsense" in api.ok("GET", "/api/recovery")["last_recovery_error"]
+        _assert_silent(api, 30)
+        assert _saved_entries(api) == {"bl": vpp.entries("bl")} == {"bl": [NEW]}
+
+    start(vpp, act)
 
 
 def test_a_choice_the_store_could_not_note_is_noted_before_the_next_change(start, monkeypatch, caplog):
