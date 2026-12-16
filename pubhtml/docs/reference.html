@@ -202,12 +202,8 @@
                 <td>Load large feeds in a quiet period. Later syncs write only the changes.</td>
               </tr>
               <tr>
-                <td><strong>Timed rules can live longer after a restore or a VPP restart.</strong><br>They gain the time the IP sets take to load, about 20 to 25 seconds for 15,000 entries.</td>
-                <td>Delete a rule by hand if it must end at an exact time.</td>
-              </tr>
-              <tr>
-                <td><strong>An open Apply/Keep choice can end by itself, and saved IP set entries can then be lost.</strong><br>Only without <code>--auto-restore</code>, and rare. A start compares IP sets only by their number of entries. It happens if, <a href="gobgp-and-automation.html#unapplied">while the choice is open</a>, you make a set again in the Web UI with another number of entries, and VPP then reaches the saved number in a way the Web UI did not record: through <code>vppctl</code>, a startup script, or a crash of the Web UI during Apply. The next start of the Web UI ends the choice, and the next saved change stores the Web UI's shorter list. VPP filters with all entries until its next restart or the next Apply.</td>
-                <td>Run with <code>--auto-restore</code>; the Compose file sets it. Otherwise do not write IP sets with <code>vppctl</code> while a choice is open, and make a <a href="https://github.com/metajar/spillway/blob/main/webui/README.md#backup-and-restore" target="_blank" rel="noopener">backup</a> before you choose. If the Web UI died during Apply, start it once with <code>--auto-restore</code> before you change anything.</td>
+                <td><strong>An open Apply/Keep choice can end by itself, and saved IP set entries can then be lost.</strong><br>Only without <code>--auto-restore</code>, and rare. A start compares IP sets only by their number of entries. It happens if, <a href="gobgp-and-automation.html#unapplied">while the choice is open</a>, you make a set again in the Web UI with other entries but as many as were saved, and everything else matches too. The next start of the Web UI ends the choice, and the next saved change stores the new entries over the saved ones.</td>
+                <td>Run with <code>--auto-restore</code>; the Compose file sets it. Otherwise make a <a href="https://github.com/metajar/spillway/blob/main/webui/README.md#backup-and-restore" target="_blank" rel="noopener">backup</a> before you change IP sets while a choice is open.</td>
               </tr>
               <tr>
                 <td><strong>Manual BGP announcements are lost when <code>gobgpd</code> restarts.</strong><br>Managed mode does not restart a crashed <code>gobgpd</code> either. Diversions of open incidents are announced again.</td>
