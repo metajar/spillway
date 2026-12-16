@@ -15,7 +15,7 @@
 
 ARG UBUNTU_IMAGE=ubuntu:24.04@sha256:168a88cc61bdd95c8f871e3903d4e0a525e340c2b28a70dadd6d1503ecc7c391
 FROM ${UBUNTU_IMAGE}
-COPY docker/install-vpp.sh /tmp/install-vpp.sh
+COPY docker/apt-install.sh docker/install-vpp.sh /tmp/
 
 ARG VPP_REPO=2510
 ENV DEBIAN_FRONTEND=noninteractive \
@@ -25,8 +25,7 @@ ENV DEBIAN_FRONTEND=noninteractive \
     FASTACL_UI_AUTO_RESTORE=true \
     PYTHONPATH=/app
 
-RUN apt-get update -qq && \
-    apt-get install -y --no-install-recommends \
+RUN bash /tmp/apt-install.sh \
       ca-certificates \
       curl \
       gnupg \
@@ -35,7 +34,7 @@ RUN apt-get update -qq && \
     && bash /tmp/install-vpp.sh "$VPP_REPO" python3-vpp-api \
     && useradd --uid 10001 --user-group --no-create-home spillway \
     && install -d -o spillway -g spillway -m 0750 /var/lib/fastacl /run/spillway \
-    && rm -rf /var/lib/apt/lists/* /tmp/install-vpp.sh
+    && rm -rf /var/lib/apt/lists/* /tmp/apt-install.sh /tmp/install-vpp.sh
 
 WORKDIR /app
 COPY webui/*.py /app/webui/

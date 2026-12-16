@@ -8,18 +8,17 @@
 ARG UBUNTU_IMAGE=ubuntu:24.04@sha256:168a88cc61bdd95c8f871e3903d4e0a525e340c2b28a70dadd6d1503ecc7c391
 FROM ${UBUNTU_IMAGE} AS builder
 SHELL ["/bin/bash", "-o", "pipefail", "-c"]
-COPY docker/install-vpp.sh /tmp/install-vpp.sh
+COPY docker/apt-install.sh docker/install-vpp.sh /tmp/
 
 ARG VPP_REPO=2510
 ENV DEBIAN_FRONTEND=noninteractive
 
-RUN apt-get update -qq && \
-    apt-get install -y --no-install-recommends \
+RUN bash /tmp/apt-install.sh \
       ca-certificates curl gnupg \
       build-essential cmake ninja-build \
       libnl-3-dev libnl-genl-3-dev python3 python3-ply \
     && bash /tmp/install-vpp.sh "$VPP_REPO" vpp vpp-dev libvppinfra libvppinfra-dev \
-    && rm -rf /var/lib/apt/lists/* /tmp/install-vpp.sh
+    && rm -rf /var/lib/apt/lists/* /tmp/apt-install.sh /tmp/install-vpp.sh
 
 WORKDIR /src
 COPY CMakeLists.txt ./
@@ -30,7 +29,7 @@ RUN cmake -S /src -B /build -DCMAKE_BUILD_TYPE=Release -G Ninja \
 
 FROM ${UBUNTU_IMAGE}
 SHELL ["/bin/bash", "-o", "pipefail", "-c"]
-COPY docker/install-vpp.sh /tmp/install-vpp.sh
+COPY docker/apt-install.sh docker/install-vpp.sh /tmp/
 
 ARG VPP_REPO=2510
 ARG GOBGP_VERSION=4.12.0
@@ -50,8 +49,7 @@ ENV DEBIAN_FRONTEND=noninteractive \
     FASTACL_GOBGP_ROUTER_ID=192.0.2.1 \
     FASTACL_GOBGP_LISTEN_PORT=179
 
-RUN apt-get update -qq && \
-    apt-get install -y --no-install-recommends \
+RUN bash /tmp/apt-install.sh \
       ca-certificates curl gnupg iproute2 libcap2-bin tini \
       libnl-3-200 libnl-genl-3-200 \
       python3 \
@@ -66,7 +64,7 @@ RUN apt-get update -qq && \
     && useradd --uid 10001 --user-group --groups vpp --no-create-home spillway \
     && install -d -o spillway -g spillway -m 0750 /var/lib/fastacl \
     && mkdir -p /etc/gobgp /run/vpp /run/spillway /var/log/vpp /opt/fastacl \
-    && rm -rf /var/lib/apt/lists/* /tmp/install-vpp.sh /tmp/gobgp.tar.gz
+    && rm -rf /var/lib/apt/lists/* /tmp/apt-install.sh /tmp/install-vpp.sh /tmp/gobgp.tar.gz
 
 # VPP keeps a copy of every binary API message in the main heap while api-trace is on, and
 # rule batches eventually exhaust it. Drop the packaged stanza and fail if any is left.

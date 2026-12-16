@@ -9,7 +9,7 @@
 ARG UBUNTU_IMAGE=ubuntu:24.04@sha256:168a88cc61bdd95c8f871e3903d4e0a525e340c2b28a70dadd6d1503ecc7c391
 FROM ${UBUNTU_IMAGE}
 SHELL ["/bin/bash", "-o", "pipefail", "-c"]
-COPY docker/install-vpp.sh /tmp/install-vpp.sh
+COPY docker/apt-install.sh docker/install-vpp.sh /tmp/
 
 ARG VPP_REPO=2510
 ARG GOBGP_VERSION=4.12.0
@@ -17,8 +17,7 @@ ENV DEBIAN_FRONTEND=noninteractive \
     VPP_REPO=${VPP_REPO} \
     GOBGP_VERSION=${GOBGP_VERSION}
 
-RUN apt-get update -qq && \
-    apt-get install -y --no-install-recommends \
+RUN bash /tmp/apt-install.sh \
       ca-certificates \
       curl \
       gnupg \
@@ -39,7 +38,7 @@ RUN apt-get update -qq && \
     && curl -fsSL "https://github.com/osrg/gobgp/releases/download/v${GOBGP_VERSION}/gobgp_${GOBGP_VERSION}_linux_${ARCH}.tar.gz" \
        | tar -xz -C /usr/local/bin gobgp gobgpd \
     && chmod +x /usr/local/bin/gobgp /usr/local/bin/gobgpd \
-    && rm -rf /var/lib/apt/lists/* /tmp/install-vpp.sh
+    && rm -rf /var/lib/apt/lists/* /tmp/apt-install.sh /tmp/install-vpp.sh
 
 WORKDIR /work
 COPY tests/entrypoint.sh /usr/local/bin/fastacl-test-entrypoint

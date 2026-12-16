@@ -14,4 +14,4 @@ packages=()
 for package in "$@"; do
   packages+=("${package}=${version}")
 done
-apt-get install -y --no-install-recommends "${packages[@]}"
+bash "$(dirname "$0")/apt-install.sh" "${packages[@]}"
