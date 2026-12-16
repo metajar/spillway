@@ -381,7 +381,7 @@ class FastACLBackend(ABC):
 
         specs = []
         ttl_limits = {}
-        now = time.time()
+        now, started = time.time(), time.monotonic()
         # prune marks a rollback, which restores live rules even if their target is gone.
         candidates = state.get("rules", [])
         if prune:
@@ -476,7 +476,8 @@ class FastACLBackend(ABC):
             return replace(match, **{field: remap(getattr(match, field)) for field in match_fields})
 
         specs = [replace(r, match=rebind(r.match)) for r in specs]
-        limits = {(order, rebind(match)): remaining for (order, match), remaining in ttl_limits.items()}
+        elapsed = int(time.monotonic() - started)  # many IP set entries take a while
+        limits = {(order, rebind(match)): remaining - elapsed for (order, match), remaining in ttl_limits.items()}
         refused: list[tuple[RuleSpec, str]] | None = None if rejected is None else []
         self._reconcile_rules(specs, limits, refused, keep)
         if rejected is not None:

@@ -99,6 +99,47 @@ def test_a_rollback_accepts_that_a_rule_kept_from_an_earlier_release_expired(clo
     assert backend.list_rules() == []
 
 
+def test_a_restore_does_not_renew_a_lifetime_by_the_time_the_ip_sets_take(clock, monkeypatch):
+    backend = ExpiringBackend()
+    sid = backend.create_ipset("bl")["set_id"]
+    backend.ipset_entry_add_del(sid, "192.0.2.0/24")
+    for spec in (rule(10, ttl=60), rule(20, ttl=5), rule(30)):
+        backend.add_rule(spec)
+    state = backend.export_state()
+    backend.delete_all_rules()
+    backend.clear_ipset(sid)
+    write = backend.ipset_entry_add_del
+
+    def slow_write(*args, **kwargs):
+        write(*args, **kwargs)
+        clock[0] += 20
+
+    monkeypatch.setattr(backend, "ipset_entry_add_del", slow_write)
+    backend.restore_state(state)
+    assert [(r.order, r.stats.remaining_ttl_sec) for r in backend.list_rules()] == [(10, 40), (30, 0)]
+
+
+def test_a_restore_does_not_renew_a_lifetime_if_the_wall_clock_goes_back(clock, monkeypatch):
+    backend = ExpiringBackend()
+    sid = backend.create_ipset("bl")["set_id"]
+    backend.ipset_entry_add_del(sid, "192.0.2.0/24")
+    backend.add_rule(rule(10, ttl=60))
+    state = backend.export_state()
+    backend.delete_all_rules()
+    backend.clear_ipset(sid)
+    write, wall = backend.ipset_entry_add_del, clock[0]
+
+    def write_while_the_clock_is_set(*args, **kwargs):
+        write(*args, **kwargs)
+        clock[0] += 20
+        monkeypatch.setattr("webui.backend.time.time", lambda: wall - 3600)
+
+    monkeypatch.setattr(backend, "ipset_entry_add_del", write_while_the_clock_is_set)
+    backend.restore_state(state)
+    left, = backend.list_rules()
+    assert left.stats.remaining_ttl_sec == 40
+
+
 def test_a_restore_accepts_that_a_rule_it_removes_expires(monkeypatch):
     backend = ExpiringBackend()
     backend.add_rule(rule(20, ttl=60))
@@ -197,6 +238,42 @@ def test_a_reorder_still_fails_if_another_rule_is_missing(monkeypatch, orders):
     monkeypatch.setattr(backend, "_raw_add_rule", add_while_another_deletes)
     with pytest.raises(NotFoundError):
         backend.reorder_rules(assignments=[(index[a], b) for a, b in orders.items()])
+
+
+def test_a_reorder_reports_a_permanent_rule_another_program_deleted_meanwhile(monkeypatch):
+    """Trading places takes two steps, and the rule is gone between them."""
+    backend = ExpiringBackend()
+    index = {order: backend.add_rule(rule(order)).rule_index for order in (10, 20)}
+    dump, dumps = backend._raw_dump_rules, []
+
+    def dump_after_a_delete():
+        dumps.append(True)
+        if len(dumps) == 3:  # the transaction, the plan, the staged rules
+            staged = next(i for i, r in backend._rules.items() if r.match == rule(10).match)
+            del backend._rules[staged]
+        return dump()
+
+    monkeypatch.setattr(backend, "_raw_dump_rules", dump_after_a_delete)
+    with pytest.raises(NotFoundError, match=f"Rule #{index[10]} not found"):
+        backend.reorder_rules(assignments=[(index[10], 20), (index[20], 10)])
+    assert len(dumps) > 3
+
+
+def test_a_reorder_that_lost_a_timed_rule_with_time_left_is_rolled_back(clock, monkeypatch):
+    backend = ExpiringBackend()
+    backend.add_rule(rule(10))
+    timed = backend.add_rule(rule(20, ttl=60))
+    add = backend._raw_add_rule
+
+    def add_and_lose(spec):
+        monkeypatch.setattr(backend, "_raw_add_rule", add)
+        add(spec)
+        del backend._rules[next(i for i, r in backend._rules.items() if r.order == 40)]
+
+    monkeypatch.setattr(backend, "_raw_add_rule", add_and_lose)
+    with pytest.raises(BackendError, match="lost while reordering"):
+        backend.reorder_rules(assignments=[(timed.rule_index, 40)])
+    assert specs(backend) == [rule(10), rule(20, ttl=60)]
 
 
 def test_a_batch_accepts_that_the_rule_it_repeats_expires(clock, monkeypatch):
