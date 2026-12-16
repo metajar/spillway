@@ -6,6 +6,7 @@
 #include <vlib/vlib.h>
 #include <vnet/vnet.h>
 #include <vnet/ip/ip.h>
+#include <vlib/stats/stats.h>
 #include <fastacl/fastacl.h>
 
 #include <vppinfra/bihash_24_8.h>
@@ -15,6 +16,30 @@
 #include <vppinfra/bihash_40_8.h>
 #include <vppinfra/bihash_template.h>
 #include <vppinfra/bihash_template.c>
+
+/* Every tuple's bihash has a heap of its own, in a region of address space that
+ * only takes memory as it is written.  In a heap the tables share with anything,
+ * a table needs one free block of its size: tables of several sizes come and go,
+ * and dlmalloc cannot even reuse the hole of an equal table, as an aligned
+ * request needs slack.  Bytes enough were free and VPP still panicked.
+ * Regions are equally sized and kept for reuse, linked through their first
+ * word, so a rule moved between tuples under the barrier cannot run out.
+ *
+ * Workers search these tables without a lock.  A region is freed or reused only
+ * with the worker barrier held, and after its tuple has left the index vectors
+ * workers walk (tuple_index_v4, tuple_index_v6). */
+#define TUPLE_REGION_ALIGN (2ULL << 20) /* a huge page */
+static void *tuple_region_free_list;
+static uword tuple_region_size;
+static u8 tuple_region_huge;
+
+static u32 n_tuple_regions;
+
+/* Bytes charged to live tuples' tables, at most fsm->tuple_memory. */
+static uword tuple_memory_used;
+
+/* Main-heap bytes rules and IP sets may take; measured at startup. */
+static uword heap_budget;
 
 static_always_inline u32 **
 tuple_family_vec (fastacl_main_t *fsm, int is_ip6)
@@ -30,11 +55,57 @@ tuple_chain_free (fastacl_main_t *fsm, fastacl_tuple_t *t, u32 chain_index)
   fastacl_u32_vec_remove_value (&t->chain_indices, chain_index);
 }
 
-static_always_inline void
+static int
+tuple_regions_reserve (u32 n)
+{
+  for (void **r = &tuple_region_free_list; n; r = *r, n--)
+    if (*r == 0)
+      {
+	void *map = mmap (0, tuple_region_size + TUPLE_REGION_ALIGN, PROT_READ | PROT_WRITE,
+			  MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
+	if (map == MAP_FAILED)
+	  return 0;
+
+	void *base =
+	  uword_to_pointer (round_pow2 (pointer_to_uword (map), TUPLE_REGION_ALIGN), void *);
+	if (base != map)
+	  munmap (map, base - map);
+	munmap (base + tuple_region_size, map + TUPLE_REGION_ALIGN - base);
+	if (tuple_region_huge)
+	  madvise (base, tuple_region_size, MADV_HUGEPAGE);
+	*r = base;
+	n_tuple_regions++;
+      }
+  return 1;
+}
+
+static clib_mem_heap_t *
+tuple_heap_create (void)
+{
+  void *base = tuple_region_free_list;
+
+  tuple_region_free_list = *(void **) base;
+  return clib_mem_create_heap (base, tuple_region_size, 0 /* is_locked */, "fastacl tuple");
+}
+
+static void
+tuple_heap_destroy (clib_mem_heap_t *heap)
+{
+  void *base = clib_mem_get_heap_base (heap);
+
+  ASSERT (vlib_worker_thread_barrier_held ());
+  clib_mem_destroy_heap (heap);
+  madvise (base, tuple_region_size, MADV_DONTNEED);
+  *(void **) base = tuple_region_free_list;
+  tuple_region_free_list = base;
+}
+
+static void
 tuple_free_resources (fastacl_tuple_t *t)
 {
   if (t->hash_initialized)
     {
+      clib_mem_heap_t *old_heap = clib_mem_set_heap (t->heap);
       switch (t->width)
 	{
 #define _(sz, bytes, field)                                                                        \
@@ -44,7 +115,10 @@ tuple_free_resources (fastacl_tuple_t *t)
 	  foreach_fastacl_tss_width
 #undef _
 	}
+      clib_mem_set_heap (old_heap);
+      tuple_heap_destroy (t->heap);
       t->hash_initialized = 0;
+      tuple_memory_used -= t->memory_bytes;
     }
   vec_free (t->hash_name);
   vec_free (t->chain_indices);
@@ -328,14 +402,14 @@ fastacl_tss_clear (fastacl_main_t *fsm)
   fastacl_tuple_t *t;
   fastacl_chain_t *c;
 
+  vec_free (fsm->tuple_index_v4);
+  vec_free (fsm->tuple_index_v6);
   pool_foreach (t, fsm->tuples)
     {
       hash_unset_mem_free (&fsm->tuple_by_mask, &t->mask);
       tuple_free_resources (t);
     }
   pool_free (fsm->tuples);
-  vec_free (fsm->tuple_index_v4);
-  vec_free (fsm->tuple_index_v6);
 
   pool_foreach (c, fsm->chains)
     fastacl_chain_free_resources (c);
@@ -344,6 +418,315 @@ fastacl_tss_clear (fastacl_main_t *fsm)
   hash_free (fsm->tuple_by_mask);
   fsm->tuple_by_mask = hash_create_mem (0, sizeof (fastacl_tuple_mask_t), sizeof (uword));
 }
+
+/* Bytes one tuple's bihash takes: the bucket array plus the first
+ * chunk of value pages, derived from the bucket count and the variant's layout
+ * (the FASTACL_TSS_*_KVP_* enums).  clib_bihash_init2 rounds the bucket count
+ * up to a power of two; a bucket is sizeof (u64) (static-asserted in
+ * bihash_template.h) and both allocations come from the tuple's heap.  The
+ * variants without bucket-level KVPs instantiate lazily and pay on the first
+ * rule insert instead; the others take the value chunk on first overflow. */
+static uword
+tuple_bihash_bucket_bytes (u32 nbuckets, u8 width)
+{
+  uword n = (uword) 1 << max_log2 (nbuckets);
+  uword kvp = 0, page = 0;
+
+  switch (width)
+    {
+#define _(sz, bytes, field)                                                                        \
+  case FASTACL_TSS_W_##sz:                                                                         \
+    page = FASTACL_TSS_##sz##_KVP_PER_PAGE * sizeof (clib_bihash_kv_##sz##_t);                     \
+    kvp = FASTACL_TSS_##sz##_KVP_AT_BUCKET_LEVEL * page;                                           \
+    break;
+      foreach_fastacl_tss_width
+#undef _
+    }
+  return n * (sizeof (u64) + kvp) + FASTACL_TSS_VALUE_CHUNK_PAGES * page;
+}
+
+/* Most bytes of value pages one more rule takes in a tuple's bihash. */
+static uword
+tuple_rule_bytes (u8 width)
+{
+  switch (width)
+    {
+#define _(sz, bytes, field)                                                                        \
+  case FASTACL_TSS_W_##sz:                                                                         \
+    return FASTACL_TSS_SLOTS_PER_RULE * sizeof (clib_bihash_kv_##sz##_t);
+      foreach_fastacl_tss_width
+#undef _
+    }
+  return 0;
+}
+
+static int
+tuple_memory_has_room (const fastacl_main_t *fsm, uword needed_bytes)
+{
+  return tuple_memory_used + needed_bytes <= fsm->tuple_memory;
+}
+
+/* A failed allocation in a pool, a vector or a hash kills the dataplane instead
+ * of failing the add.  So rules and IP sets are admitted against one byte budget
+ * (see fastacl_tss_heap_budget_init); tuple tables have tuple-memory instead.
+ * Asking the allocator here for the space actually left would walk the whole
+ * heap under the worker barrier, which can spin forever.  The floor has
+ * to hold what is not counted here.
+ *
+ * Deleting single rules keeps the rule pool and the per-worker vectors at
+ * their high-water mark, so a free pool slot stays charged the retained size
+ * until delete-all releases them. */
+static uword
+heap_budget_used (const fastacl_main_t *fsm, u32 n_new_rules, uword ipset_entry_bytes)
+{
+  uword n_rules = pool_elts (fsm->rules) + n_new_rules;
+  uword n_slots = clib_max (vec_len (fsm->rules), n_rules);
+  uword per_worker = (vlib_num_workers () + 1) * FASTACL_RULE_WORKER_HEAP_BYTES;
+
+  return n_rules * (FASTACL_RULE_HEAP_BYTES + per_worker) +
+	 (n_slots - n_rules) * (FASTACL_RULE_HEAP_RETAINED_BYTES + per_worker) +
+	 (uword) fsm->n_ipset_entries * ipset_entry_bytes +
+	 (uword) fsm->n_ipset_tables * FASTACL_IPSET_TABLE_HEAP_BYTES +
+	 (uword) vec_len (fsm->tuples) * FASTACL_TUPLE_HEAP_BYTES;
+}
+
+u8 *
+format_fastacl_memory (u8 *s, va_list *args)
+{
+  const fastacl_main_t *fsm = va_arg (*args, const fastacl_main_t *);
+
+  s = format (s, "tuple memory: %wu of %wu bytes used, %u tuples, %u mappings\n", tuple_memory_used,
+	      fsm->tuple_memory, pool_elts (fsm->tuples), n_tuple_regions);
+  return format (s, "main-heap budget: %wu of %wu bytes used, %u rules, %u IP set entries",
+		 heap_budget_used (fsm, 0, FASTACL_IPSET_ENTRY_HEAP_BYTES), heap_budget,
+		 pool_elts (fsm->rules), fsm->n_ipset_entries);
+}
+
+/* Not a second budget: the budget says how many bytes may be used, and this only
+ * whether a growing vector or hash finds the one block it needs among them, or
+ * in the stats segment, which has no budget.  It keeps no count, so there is
+ * nothing to disagree with the budget.  Take the blocks an add is about to ask for, all at once,
+ * linked through their first word; if that works they are given back and the add finds them.  This
+ * costs a few allocator calls, not a heap walk. */
+static int
+heap_hold (void *heap, uword bytes, void **held)
+{
+  void **block = clib_mem_heap_alloc_aligned_or_null (heap, bytes + CLIB_CACHE_LINE_BYTES,
+						      CLIB_CACHE_LINE_BYTES);
+
+  if (!block)
+    return 0;
+  *block = *held;
+  *held = block;
+  return 1;
+}
+
+static void
+heap_held_free (void *heap, void *held)
+{
+  while (held)
+    {
+      void *next = *(void **) held;
+      clib_mem_heap_free (heap, held);
+      held = next;
+    }
+}
+
+/* What vec_validate (v, index) allocates if v has to grow: half as much again. */
+#define heap_hold_vec(heap, v, index, held)                                                        \
+  ((index) < vec_max_len (v) ||                                                                    \
+   heap_hold (heap, ((uword) (index) + 1) * sizeof ((v)[0]) * 3 / 2 + FASTACL_VEC_OVERHEAD_BYTES,  \
+	      held))
+
+/* Vector or pool header, and rounding. */
+#define FASTACL_VEC_OVERHEAD_BYTES 256
+/* Small allocations of one add: chain vectors and pool, the copy of a chain
+ * being split and the rule pool's free list, all u32 per rule at most. */
+#define FASTACL_RULE_OP_HEAP_BYTES	(256ULL << 10)
+#define FASTACL_RULE_OP_HEAP_SLOT_BYTES 64
+
+/* Room for the storage of one more rule: the rule pool and per-worker vectors
+ * in the main heap, and the per-rule counters in the stats segment, whose size
+ * is configured separately and not part of the budget. */
+static int
+rule_storage_has_room (fastacl_main_t *fsm)
+{
+  void *main_heap = clib_mem_get_heap (), *stats_heap = vlib_stats_get_segment ()->heap;
+  void *main_held = 0, *stats_held = 0;
+  u32 index = vec_len (fsm->rules);
+  int ok = heap_hold (main_heap,
+		      FASTACL_RULE_OP_HEAP_BYTES + (uword) index * FASTACL_RULE_OP_HEAP_SLOT_BYTES,
+		      &main_held);
+
+  /* Without a freed slot to recycle (pool_free_elts counts spare capacity too). */
+  if (ok && pool_elts (fsm->rules) == index)
+    {
+      ok = heap_hold_vec (main_heap, fsm->rules, index, &main_held);
+      foreach_fastacl_per_worker (pw, fsm)
+      {
+#define _(v) ok = ok && heap_hold_vec (main_heap, pw->v, index, &main_held);
+	foreach_fastacl_per_worker_rule_vec
+#undef _
+      }
+      for (u32 i = 0; i < vec_len (fsm->rule_counters.counters); i++)
+	ok = ok && heap_hold_vec (stats_heap, fsm->rule_counters.counters[i], index, &stats_held);
+      if (fsm->rule_gen_stat_index != ~0u)
+	{
+	  counter_t **rows = vlib_stats_get_entry_data_pointer (fsm->rule_gen_stat_index);
+	  ok = ok && heap_hold_vec (stats_heap, rows[0], index, &stats_held);
+	}
+    }
+
+  heap_held_free (main_heap, main_held);
+  heap_held_free (stats_heap, stats_held);
+  return ok;
+}
+
+/* Room for n more tuples: their regions, the tuple pool and its mask index. */
+static int
+tuple_storage_reserve (fastacl_main_t *fsm, u32 n)
+{
+  void *heap = clib_mem_get_heap (), *held = 0;
+  uword n_tuples = vec_len (fsm->tuples) + n;
+  int ok;
+
+  if (n == 0)
+    return 1;
+  ok =
+    heap_hold (heap, n_tuples * 2 * sizeof (fastacl_tuple_t) + FASTACL_RULE_OP_HEAP_BYTES, &held);
+  heap_held_free (heap, held);
+  return ok && tuple_regions_reserve (n);
+}
+
+/* Make room for n_bytes more in a main-heap byte vector.  If that takes a new
+ * block, the block has to fit with FASTACL_REPLY_HEAP_RESERVE to spare. */
+int
+fastacl_heap_vec_reserve (u8 **v, uword n_bytes)
+{
+  void *heap = clib_mem_get_heap (), *held = 0;
+  uword last = vec_len (*v) + n_bytes - 1;
+  int ok;
+
+  if (last < vec_max_len (*v))
+    return 1;
+  ok = heap_hold_vec (heap, *v, last, &held) && heap_hold (heap, FASTACL_REPLY_HEAP_RESERVE, &held);
+  heap_held_free (heap, held);
+  if (ok)
+    vec_alloc (*v, n_bytes);
+  return ok;
+}
+
+/* Bytes of a hash with this many slots: a key and a value each, the bitmap. */
+static uword
+ipset_table_bytes (uword n_slots)
+{
+  return n_slots * 2 * sizeof (uword) + n_slots / BITS (u8) + 2 * FASTACL_VEC_OVERHEAD_BYTES;
+}
+
+static int
+ipset_table_hold (uword *table, uword new_table_bytes)
+{
+  void *heap = clib_mem_get_heap (), *held = 0;
+  /* Colliding entries go to side vectors: at most two 16-byte slots each. */
+  uword side_bytes = (hash_elts (table) + 1) * 4 * sizeof (uword);
+  int ok = heap_hold (heap, new_table_bytes + side_bytes + FASTACL_RULE_OP_HEAP_BYTES, &held);
+
+  heap_held_free (heap, held);
+  return ok;
+}
+
+/* Room for one more entry in this hash of an IP set (0: not created yet).
+ * _hash_set3 doubles a hash that is three quarters full, with the old table
+ * still live while it fills the new one. */
+int
+fastacl_ipset_entry_fits (fastacl_main_t *fsm, uword *table)
+{
+  uword n_slots = hash_capacity (table);
+  uword new_table_bytes = 0;
+
+  if (!table)
+    new_table_bytes = FASTACL_IPSET_TABLE_HEAP_BYTES;
+  else if (4 * (hash_elts (table) + 2) > 3 * n_slots)
+    new_table_bytes = ipset_table_bytes (2 * n_slots);
+
+  return heap_budget_used (fsm, 0, FASTACL_IPSET_ENTRY_LIVE_BYTES) +
+	     FASTACL_IPSET_ENTRY_LIVE_BYTES + new_table_bytes <=
+	   heap_budget &&
+	 ipset_table_hold (table, new_table_bytes);
+}
+
+/* Before an entry delete: _hash_unset halves a hash that is a quarter full,
+ * which allocates too.  A delete cannot be refused, so skip that when there is
+ * no room; a later delete tries again. */
+void
+fastacl_ipset_shrink_prepare (uword *table)
+{
+  uword n_slots = hash_capacity (table);
+
+  if (4 * hash_elts (table) >= n_slots + 4)
+    return;
+  if (ipset_table_hold (table, ipset_table_bytes (n_slots / 2)))
+    hash_header (table)->flags &= ~HASH_FLAG_NO_AUTO_SHRINK;
+  else
+    hash_set_flags (table, HASH_FLAG_NO_AUTO_SHRINK);
+}
+
+/* Whether the main heap is on huge pages (memory { main-heap-page-size }). */
+static int
+main_heap_is_huge (uword heap_base)
+{
+  clib_mem_vm_map_hdr_t *hdr = 0;
+  int huge = 0;
+
+  while ((hdr = clib_mem_vm_get_next_map_hdr (hdr)))
+    if (heap_base >= hdr->base_addr &&
+	heap_base < hdr->base_addr + (hdr->num_pages << hdr->log2_page_sz))
+      huge = hdr->log2_page_sz > clib_mem_get_log2_page_size ();
+  return huge;
+}
+
+/* The budget is the heap size minus what VPP already uses, which depends on the
+ * loaded plugins and the worker count, minus room for it to grow and a floor.
+ * This is the plugin's only heap walk: it runs once, before the main loop, with
+ * no barrier held and no rule installed yet. */
+static clib_error_t *
+fastacl_tss_heap_budget_init (vlib_main_t *vm)
+{
+  clib_mem_heap_t *heap = clib_mem_get_heap ();
+  uword size = clib_mem_get_heap_size (heap);
+  uword baseline = size - clib_mem_get_heap_free_space (heap);
+  uword floor = clib_max (FASTACL_TUPLE_HEAP_FLOOR_MIN, size / 8);
+  uword reserve = baseline + FASTACL_TUPLE_HEAP_GROWTH_SLACK + floor;
+  fastacl_main_t *fsm = &fastacl_main;
+  uword table_bytes = 0, rule_bytes = 0;
+
+  heap_budget = size > reserve ? size - reserve : 0;
+
+  /* By default the tables may take as much again as the budget: as many tuples
+   * fit as when they shared the main heap, and it scales with the heap size. */
+  if (!fsm->tuple_memory)
+    fsm->tuple_memory = heap_budget;
+
+  /* A region fits the largest table and twice the most value pages one tuple can
+   * be charged for.  Only address space: tuple-memory limits what is used. */
+  for (u8 width = 0; width <= FASTACL_TSS_W_40_8; width++)
+    {
+      table_bytes = clib_max (table_bytes, tuple_bihash_bucket_bytes (fsm->tss_buckets, width));
+      rule_bytes = clib_max (rule_bytes, tuple_rule_bytes (width));
+    }
+  rule_bytes = clib_min (rule_bytes * fsm->max_rules, fsm->tuple_memory);
+  tuple_region_size = round_pow2 (table_bytes + 2 * rule_bytes + (1 << 20), TUPLE_REGION_ALIGN);
+  tuple_region_huge = main_heap_is_huge (pointer_to_uword (clib_mem_get_heap_base (heap)));
+
+  vlib_log_notice (fsm->log_class,
+		   "heap budget %wu MiB (heap %wu, baseline %wu), tuple memory %wu MiB",
+		   heap_budget >> 20, size >> 20, baseline >> 20, fsm->tuple_memory >> 20);
+  return 0;
+}
+
+VLIB_MAIN_LOOP_ENTER_FUNCTION (fastacl_tss_heap_budget_init) = {
+  .runs_after = VLIB_INITS ("start_workers"),
+};
 
 static fastacl_tuple_t *
 tuple_get_or_create (fastacl_main_t *fsm, const fastacl_tuple_mask_t *mask)
@@ -363,6 +746,8 @@ tuple_get_or_create (fastacl_main_t *fsm, const fastacl_tuple_mask_t *mask)
   char *name = (char *) t->hash_name;
   t->width = tuple_width (&t->mask);
 
+  t->heap = tuple_heap_create ();
+  clib_mem_heap_t *old_heap = clib_mem_set_heap (t->heap);
   switch (t->width)
     {
 #define _(sz, bytes, field)                                                                        \
@@ -372,7 +757,10 @@ tuple_get_or_create (fastacl_main_t *fsm, const fastacl_tuple_mask_t *mask)
       foreach_fastacl_tss_width
 #undef _
     }
+  clib_mem_set_heap (old_heap);
   t->hash_initialized = 1;
+  t->memory_bytes = tuple_bihash_bucket_bytes (fsm->tss_buckets, t->width);
+  tuple_memory_used += t->memory_bytes;
 
   vec_add1 (*tuple_family_vec (fsm, mask->is_ip6), t - fsm->tuples);
 
@@ -478,19 +866,25 @@ tss_search (fastacl_tuple_t *t, fastacl_tss_key_t *key, u64 *value_out)
 static_always_inline void
 tss_store (fastacl_tuple_t *t, fastacl_tss_key_t *key, u64 value)
 {
+  clib_mem_heap_t *old_heap = clib_mem_set_heap (t->heap);
+
   if (t->mask.is_ip6)
     tss6_store (t, &key->kv6, value);
   else
     tss4_store (t, &key->kv4, value);
+  clib_mem_set_heap (old_heap);
 }
 
 static_always_inline void
 tss_del (fastacl_tuple_t *t, fastacl_tss_key_t *key)
 {
+  clib_mem_heap_t *old_heap = clib_mem_set_heap (t->heap);
+
   if (t->mask.is_ip6)
     tss6_del (t, &key->kv6);
   else
     tss4_del (t, &key->kv4);
+  clib_mem_set_heap (old_heap);
 }
 
 static u32
@@ -662,13 +1056,60 @@ tuple_select (fastacl_main_t *fsm, const fastacl_tuple_mask_t *mask)
   return best;
 }
 
+int
+fastacl_tss_rule_fits (fastacl_main_t *fsm, const fastacl_match_t *match)
+{
+  u32 remaining = fsm->max_tuples - pool_elts (fsm->tuples);
+  u32 first = rule_family (match);
+  u32 last = first || rule_is_family_agnostic (match);
+  u32 needed = 0;
+  uword table_bytes = 0;
+
+  for (u32 is_ip6 = first; is_ip6 <= last; is_ip6++)
+    {
+      fastacl_tuple_mask_t mask;
+      mask_from_rule (match, is_ip6, &mask);
+      u32 tuple_index = tuple_select (fsm, &mask);
+      if (tuple_index != ~0u)
+	{
+	  fastacl_tuple_t *t = pool_elt_at_index (fsm->tuples, tuple_index);
+	  if (t->n_rules == t->peak_rules)
+	    table_bytes += tuple_rule_bytes (t->width);
+	}
+      else
+	{
+	  needed++;
+	  /* Size the mask that will be created; relaxing can change its width. */
+	  if (fsm->tuple_merge)
+	    mask_relax (&mask, 0);
+	  table_bytes += tuple_bihash_bucket_bytes (fsm->tss_buckets, tuple_width (&mask)) +
+			 tuple_rule_bytes (tuple_width (&mask));
+	}
+    }
+
+  if (needed && needed > remaining)
+    return 0;
+  return tuple_memory_has_room (fsm, table_bytes) &&
+	 heap_budget_used (fsm, 1, FASTACL_IPSET_ENTRY_HEAP_BYTES) +
+	     needed * FASTACL_TUPLE_HEAP_BYTES <=
+	   heap_budget &&
+	 rule_storage_has_room (fsm) && tuple_storage_reserve (fsm, needed);
+}
+
 static u32
 tuple_add_rule (fastacl_main_t *fsm, u32 tuple_index, u32 rule_index)
 {
   fastacl_tuple_t *t = pool_elt_at_index (fsm->tuples, tuple_index);
   fastacl_rule_t *rule = pool_elt_at_index (fsm->rules, rule_index);
 
-  t->n_rules++;
+  if (t->n_rules++ == t->peak_rules)
+    {
+      uword bytes = tuple_rule_bytes (t->width);
+
+      t->peak_rules++;
+      t->memory_bytes += bytes;
+      tuple_memory_used += bytes;
+    }
   rule->tuple_index[t->mask.is_ip6] = tuple_index;
   tuple_bound_raise (fsm, t, rule);
   return tss_bihash_insert (fsm, t, rule_index);
@@ -787,19 +1228,34 @@ tuple_split_chain (fastacl_main_t *fsm, u32 tuple_index, u32 chain_index)
 
   if (chain_split_mask (fsm, pool_elt_at_index (fsm->tuples, tuple_index), moved, &target))
     {
-      to = tuple_get_or_create (fsm, &target) - fsm->tuples;
-      deepest = tuple_move_rules (fsm, tuple_index, to, moved);
-      if (chain_over_threshold (fsm, deepest))
-	tuple_split_chain (fsm, to, deepest);
+      uword *existing = hash_get_mem (fsm->tuple_by_mask, &target);
+      u8 width = tuple_width (&target);
+      uword rule_bytes = vec_len (moved) * tuple_rule_bytes (width);
+
+      if (existing ? tuple_memory_has_room (fsm, rule_bytes) :
+		     pool_elts (fsm->tuples) < fsm->max_tuples &&
+		       tuple_memory_has_room (
+			 fsm, tuple_bihash_bucket_bytes (fsm->tss_buckets, width) + rule_bytes) &&
+		       heap_budget_used (fsm, 0, FASTACL_IPSET_ENTRY_HEAP_BYTES) +
+			   FASTACL_TUPLE_HEAP_BYTES <=
+			 heap_budget &&
+		       tuple_storage_reserve (fsm, 1))
+	{
+	  fastacl_tuple_t *t = tuple_get_or_create (fsm, &target);
+	  to = t - fsm->tuples;
+	  deepest = tuple_move_rules (fsm, tuple_index, to, moved);
+	  if (chain_over_threshold (fsm, deepest))
+	    tuple_split_chain (fsm, to, deepest);
+	}
     }
   vec_free (moved);
 }
 
-static void
+static u32
 tss_insert_one (fastacl_main_t *fsm, u32 rule_index, int is_ip6)
 {
   fastacl_tuple_mask_t mask;
-  u32 tuple_index, chain_index;
+  u32 tuple_index;
 
   mask_from_rule (&pool_elt_at_index (fsm->rules, rule_index)->match, is_ip6, &mask);
   tuple_index = tuple_select (fsm, &mask);
@@ -807,12 +1263,11 @@ tss_insert_one (fastacl_main_t *fsm, u32 rule_index, int is_ip6)
     {
       if (fsm->tuple_merge)
 	mask_relax (&mask, 0);
-      tuple_index = tuple_get_or_create (fsm, &mask) - fsm->tuples;
+      fastacl_tuple_t *t = tuple_get_or_create (fsm, &mask);
+      tuple_index = t - fsm->tuples;
     }
 
-  chain_index = tuple_add_rule (fsm, tuple_index, rule_index);
-  if (chain_needs_split (fsm, chain_index))
-    tuple_split_chain (fsm, tuple_index, chain_index);
+  return tuple_add_rule (fsm, tuple_index, rule_index);
 }
 
 void
@@ -822,9 +1277,14 @@ fastacl_tss_insert_rule (fastacl_main_t *fsm, u32 rule_index)
   int is_ip6 = rule_family (&rule->match);
   int agnostic = rule_is_family_agnostic (&rule->match);
 
-  tss_insert_one (fsm, rule_index, is_ip6);
-  if (agnostic)
-    tss_insert_one (fsm, rule_index, 1);
+  u32 first_chain = tss_insert_one (fsm, rule_index, is_ip6);
+  u32 second_chain = agnostic ? tss_insert_one (fsm, rule_index, 1) : ~0u;
+
+  /* Commit both mandatory tuple placements before optional splitting. */
+  if (chain_needs_split (fsm, first_chain))
+    tuple_split_chain (fsm, rule->tuple_index[is_ip6], first_chain);
+  if (chain_needs_split (fsm, second_chain))
+    tuple_split_chain (fsm, rule->tuple_index[1], second_chain);
 }
 
 void

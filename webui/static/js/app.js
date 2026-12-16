@@ -5,11 +5,15 @@ import { api, setUnauthorizedHandler } from "./api.js";
 import { renderDatapathDiagram } from "./datapath.js";
 import { ICONS, escapeHtml, fmtBps, fmtCount, fmtPps } from "./format.js";
 import { ImportExportManager } from "./import_export.js";
+import { RecoveryPanel } from "./recovery.js";
 import { RuleBuilder } from "./rule_builder.js";
 import { RulesTable } from "./rules_table.js";
 import { ScrubberViews } from "./scrubber_views.js";
 
+const EXPIRED_KEY = "spillway-session-expired";
+
 let pollTimer = null;
+let pollInFlight = false;
 let pollIntervalMs = 5000;
 let activeTab = "rules";
 
@@ -76,7 +80,6 @@ function applyTheme(theme) {
 }
 
 function showLogin() {
-  stopPolling();
   document.getElementById("app-view").classList.add("hidden");
   document.getElementById("login-view").classList.remove("hidden");
   document.getElementById("login-password").value = "";
@@ -92,8 +95,11 @@ function showApp(username, role = "admin") {
 let rulesTable = null;
 let ruleBuilder = null;
 let scrubberViews = null;
+let recoveryPanel = null;
 
 async function refreshAll() {
+  // Apart from the rest, which fails while VPP is down.
+  const recovery = recoveryPanel.refresh();
   try {
     const [overview, rulesRes, ipsetsRes, ifacesRes] = await Promise.all([
       api.getOverview(),
@@ -124,6 +130,7 @@ async function refreshAll() {
       document.getElementById("backend-state-text").textContent = "Disconnected";
     }
   }
+  await recovery;
 }
 
 function renderOverview(ov) {
@@ -287,7 +294,12 @@ async function refreshEngine() {
 function startPolling() {
   stopPolling();
   if (pollIntervalMs > 0) {
-    pollTimer = setInterval(() => refreshAll(), pollIntervalMs);
+    pollTimer = setInterval(async () => {
+      if (pollInFlight) return;
+      pollInFlight = true;
+      await refreshAll();
+      pollInFlight = false;
+    }, pollIntervalMs);
   }
 }
 
@@ -300,14 +312,19 @@ function stopPolling() {
 
 async function enterConsole(username, role = "admin") {
   showApp(username, role);
-  await Promise.all([refreshAll(), ruleBuilder.loadTemplates()]);
+  recoveryPanel.setRole(role);
+  await Promise.all([
+    refreshAll(),
+    ruleBuilder.loadTemplates().catch((err) => toast(`Templates unavailable: ${err.message}`, "error")),
+  ]);
   startPolling();
 }
 
 function initEventBindings() {
+  // Reloading drops every table, form, dialog and issued token left over from the ended session.
   setUnauthorizedHandler(() => {
-    showLogin();
-    toast("Session expired — please sign in again", "info");
+    sessionStorage.setItem(EXPIRED_KEY, "1");
+    window.location.reload();
   });
 
   const pwInput = document.getElementById("login-password");
@@ -337,10 +354,10 @@ function initEventBindings() {
   document.getElementById("logout-btn").addEventListener("click", async () => {
     try {
       await api.logout();
-    } catch {
-      // ignore
+      window.location.reload();
+    } catch (err) {
+      toast(`Sign-out failed, you are still signed in: ${err.message}`, "error");
     }
-    showLogin();
   });
 
   const switchTab = async (tabName) => {
@@ -353,16 +370,21 @@ function initEventBindings() {
     ALL_TABS.forEach((t) => {
       document.getElementById(`tab-${t}`)?.classList.toggle("hidden", activeTab !== t);
     });
-    if (activeTab === "rules") {
-      await refreshAll();
-    } else if (activeTab === "interfaces") {
-      await Promise.all([refreshInterfaces(), scrubberViews.refreshScrub()]);
-    } else if (activeTab === "ipsets") {
-      await scrubberViews.refreshIpsetsAndFeeds();
-    } else if (activeTab === "automation") {
-      await scrubberViews.refreshAutomation();
-    } else if (activeTab === "engine") {
-      await Promise.all([refreshEngine(), scrubberViews.refreshAdminPanels()]);
+    try {
+      if (activeTab === "rules") {
+        await refreshAll();
+      } else if (activeTab === "interfaces") {
+        await Promise.all([refreshInterfaces(), scrubberViews.refreshScrub()]);
+      } else if (activeTab === "ipsets") {
+        await scrubberViews.refreshIpsetsAndFeeds();
+      } else if (activeTab === "automation") {
+        await scrubberViews.refreshAutomation();
+      } else if (activeTab === "engine") {
+        recoveryPanel.refresh();
+        await Promise.all([refreshEngine(), scrubberViews.refreshAdminPanels()]);
+      }
+    } catch (err) {
+      toast(err.message, "error");
     }
   };
 
@@ -457,6 +479,11 @@ async function boot() {
     confirm: confirmDialog,
     toast,
   });
+  recoveryPanel = new RecoveryPanel({
+    onMutated: () => refreshAll(),
+    confirm: confirmDialog,
+    toast,
+  });
   new ImportExportManager({
     onImported: () => refreshAll(),
     closeStudio: () => ruleBuilder.close(),
@@ -464,6 +491,11 @@ async function boot() {
   });
 
   initEventBindings();
+
+  if (sessionStorage.getItem(EXPIRED_KEY)) {
+    sessionStorage.removeItem(EXPIRED_KEY);
+    toast("Session expired — please sign in again", "info");
+  }
 
   try {
     const me = await api.authMe();

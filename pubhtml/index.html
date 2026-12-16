@@ -3,11 +3,11 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Spillway — 100 Gbps VPP DDoS Scrubber &amp; FlowSpec Control Plane</title>
-  <meta name="description" content="Spillway is an Apache 2.0 inline DDoS scrubber and RFC 8955/8956 FlowSpec control plane for FD.io VPP: TupleMerge line-rate classification, active SYN/DNS/UDP scrubbing, GoBGP orchestration, and a zero-dependency Web UI.">
+  <title>Spillway — Inline VPP DDoS Scrubber &amp; FlowSpec Control Plane</title>
+  <meta name="description" content="Spillway is an Apache 2.0 inline DDoS scrubber and RFC 8955/8956 FlowSpec control plane for FD.io VPP: TupleMerge classification, active SYN/DNS/UDP scrubbing, GoBGP orchestration, and a zero-dependency Web UI.">
   <link rel="icon" type="image/svg+xml" href="favicon.svg">
   <link rel="stylesheet" href="assets/css/tokens.css">
-  <link rel="stylesheet" href="assets/css/site.css">
+  <link rel="stylesheet" href="assets/css/site.css?v=1.0">
 </head>
 <body>
   <a class="skip-link" href="#main-content">Skip to main content</a>
@@ -23,7 +23,7 @@
           </svg>
         </span>
         <span class="brand-word">Spillway</span>
-        <span class="brand-tag">v2.0 · VPP</span>
+        <span class="brand-tag">v1.0 · VPP</span>
       </a>
 
       <nav id="site-nav" class="site-nav" aria-label="Primary navigation">
@@ -51,9 +51,9 @@
     <section class="masthead" id="hero-masthead" aria-labelledby="hero-title">
       <div class="container masthead-grid">
         <div class="masthead-copy">
-          <h1 id="hero-title">100 Gbps inline DDoS scrubbing on FD.io VPP.</h1>
+          <h1 id="hero-title">Inline DDoS scrubbing on FD.io VPP.</h1>
           <p class="masthead-lead">
-            Spillway diverts volumetric surges off your clean mainline at wire speed. It pairs a C data-plane plugin (TupleMerge FlowSpec, active SYN/DNS/UDP scrubbing, arbitrary bit/byte offsets, named IP sets) with live GoBGP orchestration and a zero-dependency Web UI.
+            Spillway diverts volumetric surges off your clean mainline. It pairs a C data-plane plugin (TupleMerge FlowSpec, active SYN/DNS/UDP scrubbing, arbitrary bit/byte offsets, named IP sets) with live GoBGP orchestration and a zero-dependency Web UI.
           </p>
 
           <div class="masthead-provenance" aria-label="Technical provenance">
@@ -71,7 +71,7 @@
               </button>
               <button type="button" class="qs-tab" role="tab" data-qs="docker" aria-selected="false">
                 <span>Docker + GoBGP</span>
-                <span class="qs-time">60s</span>
+                <span class="qs-time">Compose</span>
               </button>
               <button type="button" class="qs-tab" role="tab" data-qs="vpp" aria-selected="false">
                 <span>Build VPP Plugin</span>
@@ -81,11 +81,11 @@
             <div class="qs-body">
               <div class="qs-cmd-row">
                 <pre id="qs-cmd" class="qs-cmd">git clone https://github.com/metajar/spillway.git &amp;&amp; cd spillway
-python3 -m webui --backend mock --demo --user admin --password changeme</pre>
+python3 -m webui --backend mock --demo --host 127.0.0.1 --user admin --password changeme</pre>
                 <button type="button" class="copy-btn" data-copy="#qs-cmd">Copy</button>
               </div>
               <div class="qs-note">
-                <span id="qs-note-text">Zero VPP or DPDK install required — opens live simulator at <code>http://127.0.0.1:8080</code> with active counters, rules, VIPs, and Packet Lab.</span>
+                <span id="qs-note-text">Zero VPP or DPDK install required — opens live simulator at <code>http://127.0.0.1:8080</code> with active counters, rules, VIPs, and Packet Lab. Without <code>--host 127.0.0.1</code> it is reachable from the network over plain HTTP, so put a TLS proxy in front.</span>
                 <a id="qs-note-link" href="docs/quickstart.html#demo-mode" style="color: var(--signal-ochre); font-weight: 700;">Full Demo Guide &rarr;</a>
               </div>
             </div>
@@ -133,7 +133,7 @@ python3 -m webui --backend mock --demo --user admin --password changeme</pre>
 
               <!-- Ingress Node -->
               <rect x="16" y="42" width="146" height="40" rx="3" fill="#102340" stroke="#476691" stroke-width="1.5"/>
-              <text x="28" y="59" fill="#ffffff" font-family="Chivo Mono, monospace" font-size="11" font-weight="700">100GbE / DPDK</text>
+              <text x="28" y="59" fill="#ffffff" font-family="Chivo Mono, monospace" font-size="11" font-weight="700">DPDK / AF_PACKET</text>
               <text x="28" y="74" fill="#afc2dc" font-family="Chivo Mono, monospace" font-size="10">ip4/ip6 · l2-input</text>
 
               <!-- Spillway Switch Node -->
@@ -172,7 +172,7 @@ python3 -m webui --backend mock --demo --user admin --password changeme</pre>
                 <dd id="ro-engine">FlowSpec + Bit Offset + psample</dd>
               </div>
             </dl>
-            <pre id="ro-cli" class="readout-cli">fastacl rule add order 20 dst 198.51.100.0/24 proto 17 src-port 53 pkt-len 512-65535 offset payload 2 bit 0 len 1 value 0x1 action drop sample 1000</pre>
+            <pre id="ro-cli" class="readout-cli">fastacl rule add order 20 dst 198.51.100.0/24 proto 17 src-port 53 pkt-len 512-65535 offset payload 2.0 bits 1 value 0x1 action drop sample 1000</pre>
           </div>
         </div>
       </div>
@@ -183,8 +183,8 @@ python3 -m webui --backend mock --demo --user admin --password changeme</pre>
       <h2 id="guarantees-heading" class="sr-only">Core engineering guarantees</h2>
       <div class="container schedule-strip-grid">
         <div class="schedule-cell">
-          <h3>TupleMerge Line-Rate Classifier</h3>
-          <p>Lookup cost scales with distinct mask shapes, not rule count. Compact 8B/16B bihash keys fit inside a single cache line, tested to 1M rules at 100 GbE.</p>
+          <h3>TupleMerge Classifier</h3>
+          <p>Lookup cost follows mask shapes, not rule count, for rules the hash key covers. Measured without a NIC: 36.2 Mpps dropped with 10,000 rules on 4 workers. <a href="docs/reference.html#known-limits">Conditions and limits</a>.</p>
           <span class="schedule-code">O(SHAPES) · BIHASH</span>
         </div>
         <div class="schedule-cell">
@@ -211,7 +211,7 @@ python3 -m webui --backend mock --demo --user admin --password changeme</pre>
         <div class="section-head">
           <div>
             <h2 id="showcase-heading">Inside the Spillway Console</h2>
-            <p>Every plate below is captured live from the actual Spillway Web UI running in simulator mode (<code>python3 -m webui --backend mock --demo</code>). Click any plate to inspect at full 1600&times;960 resolution.</p>
+            <p>Every plate below is captured live from the actual Spillway Web UI running in simulator mode (<code>python3 -m webui --backend mock --demo --host 127.0.0.1</code>). Click any plate to inspect at full 1600&times;960 resolution.</p>
           </div>
           <a class="btn btn-outline-dark btn-sm" href="docs/quickstart.html#demo-mode">Run this exact UI locally &rarr;</a>
         </div>
@@ -253,7 +253,7 @@ python3 -m webui --backend mock --demo --user admin --password changeme</pre>
         <div class="section-head">
           <div>
             <h2 id="playbook-heading">Real Attack Vectors, Exact Spillway Commands</h2>
-            <p>Every mitigation below runs at line rate in VPP's worker threads and can be installed from the Web UI templates, VPP CLI, binary API, or GoBGP FlowSpec.</p>
+            <p>Every mitigation below runs in VPP's worker threads. Use the VPP CLI for the rule examples and the REST API to scope SYN cookies to a destination IP set.</p>
           </div>
           <a class="btn btn-navy btn-sm" href="docs/flowspec-and-rules.html#templates">View all 17 built-in templates &rarr;</a>
         </div>
@@ -265,7 +265,7 @@ python3 -m webui --backend mock --demo --user admin --password changeme</pre>
                 <th>Attack Vector</th>
                 <th>Provenance</th>
                 <th>Verdict</th>
-                <th>Executable VPP Command</th>
+                <th>VPP CLI or REST API</th>
               </tr>
             </thead>
             <tbody>
@@ -280,8 +280,8 @@ python3 -m webui --backend mock --demo --user admin --password changeme</pre>
               </tr>
               <tr>
                 <td class="col-vector">
-                  NTP Monlist Reflection
-                  <span class="vector-sub">Exact 4-byte payload offset matching mode-7 signature</span>
+                  NTP Monlist Requests
+                  <span class="vector-sub">Mode-7 requests that abuse your own NTP servers, by 4-byte payload offset</span>
                 </td>
                 <td><span class="stamp stamp-ochre">Byte Offset</span></td>
                 <td><span class="stamp stamp-drop">DROP · SHADOW</span></td>
@@ -294,7 +294,7 @@ python3 -m webui --backend mock --demo --user admin --password changeme</pre>
                 </td>
                 <td><span class="stamp stamp-ochre">Bit Offset</span></td>
                 <td><span class="stamp stamp-drop">DROP</span></td>
-                <td class="col-cli"><code>fastacl rule add order 55 proto 17 dst-port 53 offset payload 2 bit 0 len 1 value 0x1 action drop</code></td>
+                <td class="col-cli"><code>fastacl rule add order 55 proto 17 dst-port 53 offset payload 2.0 bits 1 value 0x1 action drop</code></td>
               </tr>
               <tr>
                 <td class="col-vector">
@@ -303,7 +303,7 @@ python3 -m webui --backend mock --demo --user admin --password changeme</pre>
                 </td>
                 <td><span class="stamp stamp-navy">C Scrub Engine</span></td>
                 <td><span class="stamp stamp-ochre">SYN COOKIE</span></td>
-                <td class="col-cli"><code>fastacl scrub syn-cookie enable verified-ttl 300 dst-set @edge-vips</code></td>
+                <td class="col-cli"><code>PUT /api/scrub</code><br><code>{"syn_cookie_enabled":true,"verified_ttl_sec":300,"syn_dst_ipset_id":1}</code><br><a href="docs/active-scrubbing.html#scrub-destination-sets">Use the numeric ID of your VIP set</a></td>
               </tr>
               <tr>
                 <td class="col-vector">
@@ -330,7 +330,7 @@ python3 -m webui --backend mock --demo --user admin --password changeme</pre>
                 </td>
                 <td><span class="stamp stamp-navy">Named IP Set</span></td>
                 <td><span class="stamp stamp-drop">DROP @set</span></td>
-                <td class="col-cli"><code>fastacl rule add order 15 src-set @botnet-blocklist action drop</code></td>
+                <td class="col-cli"><code>fastacl rule add order 15 src-set botnet-blocklist action drop</code></td>
               </tr>
             </tbody>
           </table>
@@ -344,7 +344,7 @@ python3 -m webui --backend mock --demo --user admin --password changeme</pre>
         <div class="section-head">
           <div>
             <h2 id="catalog-heading">Complete Match Criteria &amp; Action Matrix</h2>
-            <p>All 12 RFC 8955/8956 FlowSpec primitives plus Spillway v2 extended packet inspection, negation, active actions, and dry-run safety.</p>
+            <p>All 12 RFC 8955/8956 FlowSpec primitives plus Spillway's extended packet inspection, negation, active actions, and dry-run safety.</p>
           </div>
           <a class="btn btn-outline-dark btn-sm" href="docs/flowspec-and-rules.html">Full Rule Specification &rarr;</a>
         </div>
@@ -378,19 +378,19 @@ python3 -m webui --backend mock --demo --user admin --password changeme</pre>
             <h3>Byte &amp; Bit Offsets (4/Rule)</h3>
             <p>Anchor at L3, L4, or Payload. Match up to 64-bit masked values or cross-byte bit fields (IPv6 20b Flow Label, DNS QR=1).</p>
             <div class="roster-syntax">offset l3|l4|payload ...</div>
-            <div class="roster-meta"><span class="roster-id">EXT-01</span><span class="stamp stamp-ochre">Spillway v2</span></div>
+            <div class="roster-meta"><span class="roster-id">EXT-01</span><span class="stamp stamp-ochre">Extension</span></div>
           </article>
           <article class="roster-cell">
             <h3>Payload Substring &amp; Fingerprints</h3>
             <p>Bounded payload scan up to 32B (2048B max depth), plus TTL/HopLimit ranges, IPv4 IP-ID ranges, and 802.1Q VLAN ID.</p>
             <div class="roster-syntax">substr · ttl · ip-id · vlan</div>
-            <div class="roster-meta"><span class="roster-id">EXT-02</span><span class="stamp stamp-ochre">Spillway v2</span></div>
+            <div class="roster-meta"><span class="roster-id">EXT-02</span><span class="stamp stamp-ochre">Extension</span></div>
           </article>
           <article class="roster-cell">
             <h3>Named IP Sets &amp; Negation</h3>
             <p>Reference dynamic IPv4/IPv6 prefix sets (<code>@name</code>) with O(distinct prefix lengths) lookup and per-field <code>not</code> inversion.</p>
             <div class="roster-syntax">src-set · dst-set · not &lt;field&gt;</div>
-            <div class="roster-meta"><span class="roster-id">EXT-03</span><span class="stamp stamp-ochre">Spillway v2</span></div>
+            <div class="roster-meta"><span class="roster-id">EXT-03</span><span class="stamp stamp-ochre">Extension</span></div>
           </article>
           <article class="roster-cell">
             <h3>Drop, Police, Redirect, Permit</h3>
@@ -402,13 +402,13 @@ python3 -m webui --backend mock --demo --user admin --password changeme</pre>
       </div>
     </section>
 
-    <!-- DOCUMENTATION LEARNING PATH + 100 GbE HARDWARE TUNING LEDGER -->
+    <!-- DOCUMENTATION LEARNING PATH + TUNING LEDGER -->
     <section class="band band-platform" id="docs-and-tuning" aria-labelledby="docs-ledger-heading">
       <div class="container">
         <div class="section-head">
           <div>
-            <h2 id="docs-ledger-heading">From First Principles to 100 GbE Bare Metal</h2>
-            <p>Start with DDoS Scrubbing 101 if you have never built a scrubbing center before, or jump straight to the VPP architecture, GoBGP playbook, and 32-worker ConnectX-7 tuning guide.</p>
+            <h2 id="docs-ledger-heading">From First Principles to Bare Metal</h2>
+            <p>Start with DDoS Scrubbing 101 if you have never built a scrubbing center before, or jump straight to the VPP architecture, GoBGP playbook, and tuning guide.</p>
           </div>
           <a class="btn btn-navy btn-sm" href="docs/index.html">Open Documentation Hub &rarr;</a>
         </div>
@@ -441,7 +441,7 @@ python3 -m webui --backend mock --demo --user admin --password changeme</pre>
                   <span class="learning-track">DOC 03</span>
                   <div>
                     <h3>VPP Data Plane &amp; TupleMerge</h3>
-                    <p>How Tuple Space Search, TupleMerge prefix relaxation, 8B/16B bihash key narrowing, feature arcs, and statseg counters hit 100 Gbps.</p>
+                    <p>How Tuple Space Search, TupleMerge prefix relaxation, 8B/16B bihash key narrowing, feature arcs, and statseg counters work together.</p>
                   </div>
                   <span class="learning-arrow">&rarr;</span>
                 </a>
@@ -461,7 +461,7 @@ python3 -m webui --backend mock --demo --user admin --password changeme</pre>
                   <span class="learning-track">DOC 05</span>
                   <div>
                     <h3>Active L4 Scrubbing &amp; Packet Lab</h3>
-                    <p>Stateless SYN cookies, DNS TC=1 truncation, UDP knock, IPIP/GRE/VXLAN decapsulation, NIC rte_flow offload, and Auto-Signature diffing.</p>
+                    <p>Stateless SYN cookies, DNS TC=1 truncation, UDP knock, IPIP/GRE/VXLAN decapsulation, NIC offload eligibility and requests, and Auto-Signature diffing.</p>
                   </div>
                   <span class="learning-arrow">&rarr;</span>
                 </a>
@@ -480,8 +480,8 @@ python3 -m webui --backend mock --demo --user admin --password changeme</pre>
                 <a class="learning-link" href="docs/reference.html">
                   <span class="learning-track">DOC 07</span>
                   <div>
-                    <h3>CLI, REST API &amp; 100 GbE Tuning</h3>
-                    <p>Complete VPP CLI reference, binary &amp; REST API endpoints, env vars, and production 32-worker ConnectX-7 startup.conf tuning.</p>
+                    <h3>CLI, REST API, Tuning &amp; Known Limits</h3>
+                    <p>Complete VPP CLI reference, binary &amp; REST API endpoints, env vars, startup.conf tuning, and the known limits of 1.0.</p>
                   </div>
                   <span class="learning-arrow">&rarr;</span>
                 </a>
@@ -492,7 +492,7 @@ python3 -m webui --backend mock --demo --user admin --password changeme</pre>
           <div>
             <div class="code-frame" style="margin-top:0;">
               <div class="code-frame-head">
-                <span>/etc/vpp/startup.conf — 32-Worker ConnectX-7 · 1M Rules @ 100 GbE</span>
+                <span>/etc/vpp/startup.conf — 32-Worker Example, Not Tested by Spillway</span>
                 <button type="button" class="copy-btn" data-copy="#tuning-conf">Copy</button>
               </div>
               <pre id="tuning-conf">fastacl {
@@ -515,10 +515,10 @@ dpdk {
 
             <div class="callout callout-warn" style="margin-top:16px;">
               <div class="callout-head">
-                <span class="stamp stamp-ochre">HARDWARE LAB FINDING</span>
-                <span>Why <code>num-rx-desc 4096</code> beats <code>8192</code> at 1M rules</span>
+                <span class="stamp stamp-ochre">REPORTED BY FASTACL</span>
+                <span>Not yet tested by Spillway on physical NICs</span>
               </div>
-              <p>Oversized RX descriptor rings evict the TupleMerge bihash table from last-level cache, turning every per-rule counter write into a cache miss. In Spillway's hardware lab, <code>4096</code> measures an order of magnitude less ingress loss than <code>8192</code> at one million rules—and <code>rss { ipv4 ipv6 }</code> is mandatory so IPv6 doesn't collapse onto a single worker queue.</p>
+              <p>These values come from the documentation of <a href="https://github.com/FastNetMon/FastACL-Community" target="_blank" rel="noopener">FastACL — Community Edition</a>, which Spillway is derived from. It reports 100 GbE line rate with a million rules on a 32-worker ConnectX-7 host, and an order of magnitude less ingress loss with <code>num-rx-desc 4096</code> than with <code>8192</code>. Spillway has not repeated these measurements. Read <a href="docs/reference.html#known-limits">what was measured</a> before you size a host.</p>
             </div>
           </div>
         </div>
@@ -530,7 +530,7 @@ dpdk {
       <div class="container">
         <div class="section-head" style="margin-bottom:22px;">
           <div>
-            <h2 id="close-heading">Ready to put a real 100G scrubber in your lab?</h2>
+            <h2 id="close-heading">Ready to put a scrubber in your lab?</h2>
             <p>Spin up the live simulator in 15 seconds with zero dependencies, or deploy VPP + GoBGP + Spillway via Docker Compose.</p>
           </div>
           <div class="masthead-cta-row" style="margin-top:0;">
@@ -555,7 +555,7 @@ dpdk {
             <span class="brand-word">Spillway</span>
           </div>
           <p style="font-size:0.88rem; line-height:1.55; max-width:34ch;">
-            High-performance FD.io VPP inline DDoS scrubber &amp; RFC 8955/8956 FlowSpec control plane hosted at <code>spillway.henrynetworks.com</code>.
+            FD.io VPP inline DDoS scrubber &amp; RFC 8955/8956 FlowSpec control plane hosted at <code>spillway.henrynetworks.com</code>.
           </p>
         </div>
 
@@ -575,7 +575,8 @@ dpdk {
             <li><a href="docs/flowspec-and-rules.html">Rules, Offsets &amp; IP Sets</a></li>
             <li><a href="docs/active-scrubbing.html">Active Scrubbing &amp; Packet Lab</a></li>
             <li><a href="docs/gobgp-and-automation.html">GoBGP &amp; VIP Automation</a></li>
-            <li><a href="docs/reference.html">CLI, REST API &amp; 100G Tuning</a></li>
+            <li><a href="docs/reference.html">CLI, REST API &amp; Tuning</a></li>
+            <li><a href="docs/reference.html#known-limits">Known Limits of 1.0</a></li>
           </ul>
         </div>
 
@@ -605,6 +606,6 @@ dpdk {
     <div id="lightbox-body" class="lightbox-body"></div>
   </dialog>
 
-  <script type="module" src="assets/js/site.js"></script>
+  <script type="module" src="assets/js/site.js?v=1.0"></script>
 </body>
 </html>

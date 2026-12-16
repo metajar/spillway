@@ -220,6 +220,45 @@
         </div>
       </section>
 
+      <div id="recovery-panel" class="surface-panel panel-padded recovery-panel hidden">
+        <div id="recovery-unreadable" class="alert alert-error recovery-alert hidden">
+          <span id="recovery-unreadable-text"></span>
+          <button type="button" id="recovery-unreadable-discard" class="btn btn-danger-ghost btn-xs">Discard unreadable state</button>
+        </div>
+        <div id="recovery-unapplied" class="alert alert-error recovery-alert hidden">
+          <span id="recovery-unapplied-text" role="status"></span>
+          <button type="button" id="recovery-apply-saved" class="btn btn-secondary btn-xs">Apply saved state</button>
+          <button type="button" id="recovery-keep-live" class="btn btn-danger-ghost btn-xs">Keep what VPP has</button>
+        </div>
+        <div id="recovery-not-saved" class="alert alert-error recovery-alert hidden" role="status"></div>
+        <div id="recovery-node-state" class="hidden">
+          <div class="alert alert-error recovery-alert">
+            <strong id="recovery-node-state-summary" role="status"></strong>
+          </div>
+          <div class="table-wrap mt-sm">
+            <table class="data-table">
+              <thead><tr><th>Interface or switch</th><th>Saved as</th><th>Reason</th><th class="num"></th></tr></thead>
+              <tbody id="recovery-node-state-tbody"></tbody>
+            </table>
+          </div>
+        </div>
+        <div id="recovery-quarantine" class="hidden">
+          <div class="alert alert-error recovery-alert">
+            <strong id="recovery-summary" role="status"></strong>
+            <button type="button" id="recovery-retry" class="btn btn-secondary btn-xs">Retry all</button>
+          </div>
+          <details class="mt-sm">
+            <summary>Show quarantined rules</summary>
+            <div class="table-wrap mt-sm">
+              <table class="data-table">
+                <thead><tr><th>Order</th><th>Match</th><th>IP Sets</th><th>Error</th><th>Quarantined</th><th class="num"></th></tr></thead>
+                <tbody id="recovery-tbody"></tbody>
+              </table>
+            </div>
+          </details>
+        </div>
+      </div>
+
       <!-- TAB 1: RULESET -->
       <section id="tab-rules" class="tab-panel">
         <div class="page-head">
@@ -963,7 +1002,7 @@
         <div class="page-head">
           <div>
             <h1>Classifier, Cluster &amp; Administration</h1>
-            <p class="page-desc">Runtime toggles, TSS hash tuples, Prometheus metrics, NIC hardware offload (<code>rte_flow</code>), snapshots &amp; rollback, multi-node cluster sync, RBAC, and audit log.</p>
+            <p class="page-desc">Runtime toggles, TSS hash tuples, Prometheus metrics, NIC offload requests, snapshots &amp; rollback, multi-node cluster sync, RBAC, and audit log.</p>
           </div>
           <div class="page-actions">
             <button id="copy-metrics-btn" class="btn btn-secondary btn-sm">Copy Prometheus /metrics</button>
@@ -1045,11 +1084,11 @@
           </div>
 
           <div class="surface-panel panel-padded">
-            <h2 class="panel-title">NIC Hardware Offload (rte_flow / vnet_flow)</h2>
-            <p class="setting-desc">Promote eligible 5-tuple drop/redirect rules straight to DPDK NIC silicon.</p>
+            <h2 class="panel-title">NIC Offload Requests</h2>
+            <p class="setting-desc">Record offload requests for eligible rules. NIC flow programming is not implemented; all rules still run in software.</p>
             <div class="table-wrap mt-sm">
               <table class="data-table">
-                <thead><tr><th>Rule</th><th>Status</th><th>Hardware Flow / Reason</th><th class="num">Action</th></tr></thead>
+                <thead><tr><th>Rule</th><th>Status</th><th>Reason</th><th class="num">Action</th></tr></thead>
                 <tbody id="offload-tbody"><tr><td colspan="4" class="empty-cell">Loading offload state…</td></tr></tbody>
               </table>
             </div>
@@ -1091,7 +1130,7 @@
               <div class="field">
                 <label for="u-role">Role</label>
                 <div class="input-with-btn">
-                  <select id="u-role"><option value="operator">Operator</option><option value="viewer">Viewer</option><option value="admin">Admin</option></select>
+                  <select id="u-role"><option value="">Keep current role (new users: operator)</option><option value="operator">Operator</option><option value="viewer">Viewer</option><option value="admin">Admin</option></select>
                   <button type="submit" class="btn btn-secondary btn-sm">Save</button>
                 </div>
               </div>

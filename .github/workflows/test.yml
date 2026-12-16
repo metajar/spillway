@@ -4,11 +4,24 @@ name: test
 
 on:
   push:
-    branches: [main]
   pull_request:
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 jobs:
+  style:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v5
+      - name: Check coding style
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends clang-format-19
+          find src \( -name '*.c' -o -name '*.h' \) -print0 \
+            | xargs -0 clang-format-19 --dry-run --Werror
+
   vpp-integration:
     name: VPP ${{ matrix.vpp_tag }}
     runs-on: ubuntu-24.04
@@ -23,28 +36,13 @@ jobs:
     steps:
       - uses: actions/checkout@v5
 
-      - name: Check coding style
-        run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y --no-install-recommends clang-format-19
-          find src -name '*.c' -o -name '*.h' \
-            | xargs clang-format-19 --dry-run --Werror
+      - name: Build and run VPP integration tests
+        run: ./tests/run.sh --vpp ${{ matrix.vpp_repo }} --rebuild-image
 
-      - name: Install build and test dependencies
-        run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y --no-install-recommends \
-            build-essential cmake ninja-build python3 python3-ply \
-            python3-pytest python3-scapy libnl-3-dev libnl-genl-3-dev
-
-      - name: Install VPP ${{ matrix.vpp_tag }} runtime and dev packages
-        run: |
-          curl -fsSL "https://packagecloud.io/install/repositories/fdio/${{ matrix.vpp_repo }}/script.deb.sh" \
-            | sudo bash
-          sudo apt-get install -y --no-install-recommends \
-            vpp vpp-dev vpp-plugin-core libvppinfra libvppinfra-dev python3-vpp-api
-          dpkg-query -W -f='vpp ${Version}\n' vpp
-
+  webui:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v5
       - name: Install GoBGP daemon and CLI
         run: |
           GOBGP_VERSION="4.12.0"
@@ -54,8 +52,26 @@ jobs:
           sudo chmod +x /usr/local/bin/gobgp /usr/local/bin/gobgpd
           gobgp --version
           gobgpd --version
-
-      - name: Build and run VPP integration tests
+      - name: Run Web UI unit tests
         run: |
-          pytest -v webui/tests
-          sudo ./tests/run.sh --native
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends python3-pytest
+          set -o pipefail
+          /usr/bin/python3 -m pytest -v -rs webui/tests | tee /tmp/webui-pytest.log
+          if grep -q '^SKIPPED' /tmp/webui-pytest.log; then
+            echo 'Web UI tests must not be skipped in CI' >&2
+            exit 1
+          fi
+
+  images:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v5
+      - name: Build deployment images
+        run: |
+          docker build -t spillway-allinone:ci .
+          docker build -t spillway-webui:ci -f webui/Dockerfile .
+      - name: Verify image startup, health, auth and supervision
+        run: bash docker/smoke-test.sh spillway-allinone:ci spillway-webui:ci
+      - name: Validate Compose configuration
+        run: FASTACL_GOBGP_LISTEN_PORT=1179 docker compose config --quiet

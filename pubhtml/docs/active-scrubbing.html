@@ -4,11 +4,11 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Active Scrubbing, Tunnel Peeling &amp; Packet Lab — Spillway Documentation</title>
-  <meta name="description" content="Spillway's C data-plane active scrubbing engines (stateless TCP SYN cookies, DNS TC=1 challenge, UDP first-packet knock, IPIP/GRE/VXLAN tunnel peeling), Interactive Packet Lab, Auto-Signature Finder, and NIC rte_flow offload.">
+  <meta name="description" content="Spillway's C data-plane active scrubbing engines (stateless TCP SYN cookies, DNS TC=1 challenge, UDP first-packet knock, IPIP/GRE/VXLAN tunnel peeling), Interactive Packet Lab, Auto-Signature Finder, and NIC offload requests.">
   <link rel="icon" type="image/svg+xml" href="../favicon.svg">
   <link rel="stylesheet" href="../assets/css/tokens.css">
-  <link rel="stylesheet" href="../assets/css/site.css">
-  <link rel="stylesheet" href="../assets/css/docs.css">
+  <link rel="stylesheet" href="../assets/css/site.css?v=1.0">
+  <link rel="stylesheet" href="../assets/css/docs.css?v=1.0">
 </head>
 <body>
   <a class="skip-link" href="#main-content">Skip to main content</a>
@@ -74,7 +74,7 @@
         <div class="docs-nav-title">Automation &amp; Reference</div>
         <ul class="docs-nav-list">
           <li><a href="gobgp-and-automation.html"><span class="nav-code">06</span> GoBGP, VIPs &amp; Fleet</a></li>
-          <li><a href="reference.html"><span class="nav-code">07</span> CLI, API &amp; 100G Tuning</a></li>
+          <li><a href="reference.html"><span class="nav-code">07</span> CLI, API &amp; Tuning</a></li>
         </ul>
       </div>
     </aside>
@@ -91,7 +91,7 @@
 
         <header class="docs-header">
           <h1>Active L4 Scrubbing, Tunnel Peeling &amp; Packet Lab</h1>
-          <p class="docs-lead">When stateless port drops aren't enough—because spoofed attack packets hit the exact same port as paying customers—Spillway's C data-plane challenge engines verify real clients at wire speed, while Packet Lab lets you synthesize byte/bit signatures in seconds.</p>
+          <p class="docs-lead">When stateless port drops aren't enough—because spoofed attack packets hit the exact same port as paying customers—Spillway's C data-plane challenge engines verify real clients in VPP's workers, while Packet Lab lets you synthesize byte/bit signatures in seconds.</p>
           <div class="docs-meta-row">
             <span class="stamp stamp-ochre">SYN Cookie</span>
             <span class="stamp stamp-blue">DNS TC=1</span>
@@ -99,8 +99,8 @@
           </div>
         </header>
 
-        <h2 id="active-engines">Line-Rate Active L4 Scrubbing Engines</h2>
-        <p>Spillway's active scrubbing module (<code>fastacl_scrub.c</code>) runs directly inside the VPP worker datapath. Every engine can be scoped globally or restricted to a specific destination <strong>Named IP Set</strong> (for example <code>@edge-https-vips</code> or <code>@authoritative-dns</code>) so only attacked prefixes pay the challenge round-trip:</p>
+        <h2 id="active-engines">Active L4 Scrubbing Engines</h2>
+        <p>Spillway's active scrubbing module (<code>fastacl_scrub.c</code>) runs directly inside the VPP worker datapath. SYN cookies, DNS TC=1, and UDP knock can be scoped by receive interface and, through the REST API, by destination <strong>Named IP Set</strong>:</p>
 
         <figure class="doc-figure">
           <img src="../assets/screenshots/webui-datapath.png" alt="Spillway Datapath and Active Scrubbing view with live SVG traffic flow and challenge counters" width="1600" height="960" data-zoom-img>
@@ -113,36 +113,61 @@
         <h3>1. Stateless TCP SYN Cookies</h3>
         <p>Under a spoofed TCP SYN flood against port 443, a server cannot tell real clients from forged IPs. When <strong>SYN Cookies</strong> are enabled:</p>
         <ol>
-          <li>When an unverified source sends a TCP <code>SYN</code>, Spillway rewrites the packet buffer <strong>in place</strong> into a <code>SYN-ACK</code> carrying a cryptographic sequence-number cookie and transmits it directly back out the RX interface—allocating <strong>zero connection state</strong>.</li>
+          <li>When an unverified source sends a TCP <code>SYN</code>, Spillway rewrites the packet buffer <strong>in place</strong> into a <code>SYN-ACK</code> carrying a sequence-number cookie, a hash keyed with random bytes (SipHash-2-4), and transmits it directly back out the RX interface—allocating <strong>zero connection state</strong>.</li>
           <li>Spoofed attackers never receive the <code>SYN-ACK</code> and never reply.</li>
-          <li>A real TCP stack replies with an <code>ACK</code> containing <code>cookie + 1</code>. Spillway validates the cookie cryptographically, adds the source IP to the per-worker <strong>Verified Source Cache</strong> (for <code>verified_ttl_sec</code>, default 300s), and allows subsequent packets from that client straight through to your origin.</li>
+          <li>A real TCP stack replies with an <code>ACK</code> containing <code>cookie + 1</code>. Spillway validates the cookie, adds the source (the single address for IPv4, the whole <code>/64</code> for IPv6) to the per-worker <strong>Verified Source Cache</strong> (for <code>verified_ttl_sec</code>, default 300s), and sends a TCP <code>RST</code> to reset that first connection. The client must open a new connection while its source is still verified. Applications that do not retry will see a connection reset.</li>
         </ol>
 
         <h3>2. DNS <code>TC=1</code> Truncated Challenge</h3>
-        <p>For authoritative DNS servers hammered by spoofed UDP/53 query floods, Spillway intercepts unverified UDP/53 queries and responds in-place with a minimal DNS response carrying the <strong>Truncated flag (<code>TC=1</code>)</strong>. Per RFC 1035/7766, legitimate recursive resolvers automatically retry the query over TCP—where full TCP handshakes (and SYN cookies) trivially defeat IP spoofing—while spoofed UDP bots ignore the reply and never touch your DNS backend.</p>
+        <p>For authoritative DNS servers hammered by spoofed UDP/53 query floods, Spillway intercepts unverified UDP/53 queries and responds in-place with a minimal DNS response carrying the <strong>Truncated flag (<code>TC=1</code>)</strong>. Per RFC 1035/7766, legitimate recursive resolvers retry the query over TCP. If SYN cookies also cover the DNS destination and the source is not yet verified for TCP, Spillway resets that first TCP connection after cookie verification. The resolver must retry over TCP again or the query can fail.</p>
 
         <h3>3. UDP First-Packet Knock Verification</h3>
-        <p>Many stateless UDP floods fire randomized one-shot packets from millions of spoofed sources, whereas legitimate UDP protocols (WireGuard, QUIC, VoIP, game clients) naturally retransmit when their initial datagram is lost. With <strong>UDP Knock</strong> enabled, Spillway drops the first packet from an unverified source and records a lightweight timestamp; if the same source retries within <code>udp_knock_window_ms</code> (default 5000ms), it is promoted to verified and passed cleanly.</p>
+        <p>Many stateless UDP floods fire randomized one-shot packets from millions of spoofed sources, whereas legitimate UDP protocols (WireGuard, QUIC, VoIP, game clients) naturally retransmit when their initial datagram is lost. With <strong>UDP Knock</strong> enabled, Spillway drops the first packet from an unverified source and records a lightweight timestamp; if the same source retries within <code>udp_knock_window_ms</code> (default 5000ms), it is promoted to verified and passed cleanly. Under a flood from random sources the tables overflow and real clients are refused.</p>
+        <p>Each VPP worker keeps its own table of verified sources with 65,536 slots, shared by these three challenges. Packets from a verified source pass all of them, also if the address is spoofed. Read <a href="reference.html#known-limits">Known limits</a> before you rely on these challenges during a flood.</p>
 
         <h3>4. Transparent Tunnel Decapsulation (IPIP / GRE / VXLAN)</h3>
-        <p>In carrier and multi-tenant scrubbing architectures, dirty traffic often arrives encapsulated inside <strong>IPIP</strong>, <strong>GRE</strong>, or <strong>VXLAN</strong> tunnels. Enabling <code>tunnel_decap_enabled</code> makes Spillway's parser transparently peel outer tunnel headers so every RFC 8955/8956 FlowSpec rule, IP set, byte/bit offset, and active challenge inspects the <strong>inner customer packet</strong> without breaking outer forwarding.</p>
+        <p>In carrier and multi-tenant scrubbing architectures, dirty traffic often arrives encapsulated inside <strong>IPIP</strong>, <strong>GRE</strong>, or <strong>VXLAN</strong> tunnels. Enabling <code>tunnel_decap_enabled</code> makes Spillway's parser transparently peel outer tunnel headers so every RFC 8955/8956 FlowSpec rule, IP set, and byte/bit offset inspects the <strong>inner customer packet</strong> without breaking outer forwarding.</p>
+        <p>SYN cookies and DNS TC=1 are not used on decapsulated packets, because their replies could not reach a client through the tunnel. Such packets are forwarded without these challenges unless a rule matches them, and VPP's <code>show errors</code> counts them as <em>scrub challenge skipped (tunnelled)</em>. UDP knock sends no reply, so it still applies. GRE packets with the routing bit set are not peeled; rules see their outer header.</p>
 
         <div class="code-frame">
           <div class="code-frame-head">
-            <span>vppctl — Enable Active Scrubbing Engines via CLI or API</span>
+            <span>vppctl — Inspect and Configure Active Scrubbing</span>
             <button type="button" class="copy-btn" data-copy="#cmd-scrub">Copy</button>
           </div>
           <pre id="cmd-scrub"># Inspect current scrubbing config
-fastacl scrub show
+fastacl scrub
 
-# Enable stateless SYN cookies + tunnel peeling with 300s verified cache
-fastacl scrub syn-cookie enable tunnel-decap enable verified-ttl 300
+# Turn on SYN cookies and tunnel peeling with a 300s verified cache
+fastacl scrub syn-cookie on tunnel-decap on verified-ttl 300
 
-# Scope DNS TC=1 challenge strictly to authoritative DNS VIPs
-fastacl scrub dns-tc enable dns-dst-set @auth-dns-vips
+# Turn on DNS TC=1
+fastacl scrub dns-tc on
 
-# Enable UDP first-packet knock with a 3-second retry window
-fastacl scrub udp-knock enable knock-window-ms 3000 udp-dst-set @udp-services</pre>
+# Turn on UDP first-packet knock with a 3-second retry window
+fastacl scrub udp-knock on udp-knock-window 3000</pre>
+        </div>
+
+        <h4 id="scrub-interfaces">Scope challenges to receive interfaces</h4>
+        <p><code>set interface fastacl &lt;interface&gt; [enable|disable] [scrub {on|off}]</code> controls filtering and challenge scope independently. Scrub is on by default: any active challenge mode can run on packets <em>received</em> on that interface when fastacl is enabled. If you filter on both ports, use <code>set interface fastacl TenGigabitEthernet0/0/1 enable scrub off</code> on the clean, server-facing port so return traffic still goes through the rules but is not challenged.</p>
+        <p>Omit <code>enable</code> or <code>disable</code> to change only the scrub flag; specifying just the interface still enables fastacl. <code>show fastacl interface</code> lists enabled interfaces and marks those set to <code>scrub off</code>. The flag is runtime state, so put the command in your VPP startup exec script. The Web UI does not set the per-interface flag.</p>
+
+        <h4 id="scrub-destination-sets">Scope challenges to destination IP sets</h4>
+        <p>The CLI switches engines on or off but cannot set their destination scope. To enable challenges only for selected VIPs, use the API request below instead. Create the sets first, then replace <code>1</code>, <code>2</code>, and <code>3</code> with the numeric <code>set_id</code> values for your HTTPS VIPs, authoritative DNS VIPs, and UDP services from <code>GET /api/ipsets</code>. Send the request as an authenticated operator or admin with <code>Content-Type: application/json</code>.</p>
+        <div class="code-frame">
+          <div class="code-frame-head">
+            <span>REST API — PUT /api/scrub JSON body</span>
+            <button type="button" class="copy-btn" data-copy="#scrub-destination-body">Copy</button>
+          </div>
+          <pre id="scrub-destination-body">{
+  "syn_cookie_enabled": true,
+  "syn_dst_ipset_id": 1,
+  "verified_ttl_sec": 300,
+  "dns_tc_enabled": true,
+  "dns_dst_ipset_id": 2,
+  "udp_knock_enabled": true,
+  "udp_knock_dst_ipset_id": 3,
+  "udp_knock_window_ms": 3000
+}</pre>
         </div>
 
         <h2 id="packet-lab">Interactive Packet Lab &amp; Auto-Signature Finder</h2>
@@ -167,8 +192,9 @@ fastacl scrub udp-knock enable knock-window-ms 3000 udp-dst-set @udp-services</p
         <h3>Auto-Signature Finder (Diff Attack vs Clean)</h3>
         <p>Paste 2 or more hex payload samples captured from the attack alongside optional clean traffic samples (to prevent false positives). Spillway computes invariant byte runs across the attack payloads that never occur in the clean samples, displays a byte-level confidence heatmap, and generates a ready-to-run <code>fastacl rule add ... offset payload ... action drop shadow ttl-sec 900</code> command—installable in one click as a dry-run <strong>Shadow Rule</strong>.</p>
 
-        <h2 id="hw-offload">NIC Hardware Offload (<code>rte_flow</code> / <code>vnet_flow</code>)</h2>
-        <p>When a massive single-vector 5-tuple drop rule (e.g. a 100 Gbps UDP flood targeting one VIP and port) doesn't need payload inspection or per-source policing, Spillway's <strong>Engine &amp; Admin</strong> console evaluates hardware offload eligibility via <code>GET /api/offload</code>. Eligible drop and redirect rules can be promoted directly into DPDK NIC silicon (<code>rte_flow</code> / <code>vnet_flow</code>) with one click so the network card discards the flood before packets even cross PCIe into CPU memory.</p>
+        <h2 id="hw-offload">NIC Offload Requests</h2>
+        <p>The <strong>NIC Offload Requests</strong> panel under <strong>Engine &amp; Admin</strong> checks rule eligibility via <code>GET /api/offload</code>. <strong>Request offload</strong> (<code>POST /api/offload/:id/promote</code>) records a request for an eligible rule and returns <code>status: "requested"</code>, <code>offloaded: false</code>, and <code>nic_driver: null</code>. Spillway does not program NIC flows; all rules still run in software.</p>
+        <p>The listing reports <code>status: "software"</code> for a rule without a request and <code>status: "requested"</code> for a rule with one. Both statuses have <code>offloaded: false</code>. <strong>Clear request</strong> (<code>POST /api/offload/:id/demote</code>) removes the record without changing rule enforcement.</p>
 
         <nav class="docs-pager" aria-label="Chapter pagination">
           <a class="pager-link" href="flowspec-and-rules.html">
@@ -187,8 +213,9 @@ fastacl scrub udp-knock enable knock-window-ms 3000 udp-dst-set @udp-services</p
       <div class="toc-heading">On this page</div>
       <ul class="toc-list">
         <li><a href="#active-engines">Active L4 Scrubbing Engines</a></li>
+        <li><a href="#scrub-interfaces">Per-Interface Scrub Scope</a></li>
         <li><a href="#packet-lab">Packet Lab &amp; Auto-Signature</a></li>
-        <li><a href="#hw-offload">NIC Hardware Offload</a></li>
+        <li><a href="#hw-offload">NIC Offload Requests</a></li>
       </ul>
     </aside>
   </div>
@@ -210,6 +237,6 @@ fastacl scrub udp-knock enable knock-window-ms 3000 udp-dst-set @udp-services</p
     <div id="lightbox-body" class="lightbox-body"></div>
   </dialog>
 
-  <script type="module" src="../assets/js/site.js"></script>
+  <script type="module" src="../assets/js/site.js?v=1.0"></script>
 </body>
 </html>

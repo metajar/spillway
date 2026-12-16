@@ -98,6 +98,11 @@ typedef fastacl_rule_entry {
   vl_api_fastacl_action_t action;
 };
 
+/* Add up to count rules.  Duplicate entries are skipped: retval 0 and n_added
+ * short of count.  If at least one entry is refused because the rule or tuple
+ * tables are full (max-rules, max-tuples, the heap budget or tuple-memory),
+ * retval is TABLE_TOO_BIG; the other entries are still added and n_added counts them.
+ * A malformed entry rejects the whole batch. */
 autoendian define fastacl_rule_add_batch {
   u32 client_index;
   u32 context;
@@ -117,6 +122,11 @@ autoendian autoreply define fastacl_rule_del {
   u32 rule_index;
 };
 
+/** \brief Dump all rules in one go.
+    Replies the client has not read yet queue in VPP's main heap. When they no
+    longer fit, the dump ends early: rules are missing and only VPP's log says
+    so. Use fastacl_rule_get for tables of more than a few thousand rules.
+*/
 autoendian define fastacl_rule_dump {
   u32 client_index;
   u32 context;
@@ -137,6 +147,32 @@ autoendian define fastacl_rule_details {
   u64 sample_missed;
   u64 generation;
   u32 remaining_ttl_sec;
+};
+
+/** \brief Get the rules in batches, as fastacl_rule_details messages.
+    @param cursor - 0 in the first request, then the cursor of the last reply
+*/
+autoendian define fastacl_rule_get {
+  u32 client_index;
+  u32 context;
+  u32 cursor;
+};
+
+/** \brief End of a batch.
+    @param retval - VNET_API_ERROR_EAGAIN (-165): there are more rules, ask again
+      with this cursor. 0: that was the last one. VNET_API_ERROR_INVALID_VALUE:
+      no rule at or after the cursor, such as when the rest was deleted.
+    @param cursor - only meaningful with VNET_API_ERROR_EAGAIN
+*/
+autoendian define fastacl_rule_get_reply {
+  u32 context;
+  i32 retval;
+  u32 cursor;
+};
+
+service {
+  rpc fastacl_rule_get returns fastacl_rule_get_reply
+    stream fastacl_rule_details;
 };
 
 autoendian autoreply define fastacl_counters_clear {
@@ -281,4 +317,25 @@ autoendian define fastacl_scrub_config_get_reply {
   u32 dns_dst_ipset_id;
   u32 udp_knock_dst_ipset_id;
   u32 udp_knock_window_ms;
+};
+
+/* Per-interface active scrubbing (defaults to enabled). */
+
+autoendian autoreply define fastacl_interface_scrub_set {
+  u32 client_index;
+  u32 context;
+  vl_api_interface_index_t sw_if_index;
+  bool scrub_enable;
+};
+
+autoendian define fastacl_interface_scrub_get {
+  u32 client_index;
+  u32 context;
+  vl_api_interface_index_t sw_if_index;
+};
+
+autoendian define fastacl_interface_scrub_get_reply {
+  u32 context;
+  i32 retval;
+  bool scrub_enable;
 };

@@ -55,7 +55,13 @@ export class ImportExportManager {
       const mode = btn.dataset.export;
       try {
         if (mode === "cli" || mode === "json") {
-          window.location.href = `/api/rules/export?format=${mode}`;
+          // Fetched rather than navigated to, so a failed export cannot replace the console.
+          const url = URL.createObjectURL(await api.exportFile(mode));
+          const link = document.createElement("a");
+          link.href = url;
+          link.download = `spillway-rules.${mode}`;
+          link.click();
+          setTimeout(() => URL.revokeObjectURL(url), 1000);
           this.toast(`Downloading ${mode.toUpperCase()} ruleset`, "success");
         } else if (mode === "copy-cli") {
           const text = await api.exportText("cli");

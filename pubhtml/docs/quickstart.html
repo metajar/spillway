@@ -7,8 +7,8 @@
   <meta name="description" content="Run Spillway in 15 seconds in simulator mode, deploy the all-in-one Docker Compose stack (VPP + GoBGP + Web UI), or compile fastacl_plugin.so out-of-tree against VPP 25.10/26.06.">
   <link rel="icon" type="image/svg+xml" href="../favicon.svg">
   <link rel="stylesheet" href="../assets/css/tokens.css">
-  <link rel="stylesheet" href="../assets/css/site.css">
-  <link rel="stylesheet" href="../assets/css/docs.css">
+  <link rel="stylesheet" href="../assets/css/site.css?v=1.0">
+  <link rel="stylesheet" href="../assets/css/docs.css?v=1.0">
 </head>
 <body>
   <a class="skip-link" href="#main-content">Skip to main content</a>
@@ -74,7 +74,7 @@
         <div class="docs-nav-title">Automation &amp; Reference</div>
         <ul class="docs-nav-list">
           <li><a href="gobgp-and-automation.html"><span class="nav-code">06</span> GoBGP, VIPs &amp; Fleet</a></li>
-          <li><a href="reference.html"><span class="nav-code">07</span> CLI, API &amp; 100G Tuning</a></li>
+          <li><a href="reference.html"><span class="nav-code">07</span> CLI, API &amp; Tuning</a></li>
         </ul>
       </div>
     </aside>
@@ -119,7 +119,7 @@ python3 -m webui \
   --password changeme</pre>
         </div>
 
-        <p>Open <code>http://127.0.0.1:8080</code> and sign in as <code>admin</code> / <code>changeme</code>. Demo mode automatically seeds 9 realistic rules (allowlist, <code>@botnet-blocklist</code>, DNS amplification with <code>1:1000</code> psample, per-source UDP policer, SYN flood with TTL, NTP monlist shadow offset, IPv6 UDP drop), simulated PPS/L1-bps counters, a protected VIP profile (<code>edge-https-vip</code>), two GoBGP peers, and a demo threat feed.</p>
+        <p>Open <code>http://127.0.0.1:8080</code> and sign in as <code>admin</code> / <code>changeme</code>. Without <code>--host 127.0.0.1</code> the Web UI is reachable from the network over plain HTTP, so put a <a href="#tls-proxy">TLS proxy</a> in front. Demo mode automatically seeds 9 realistic rules (allowlist, <code>@botnet-blocklist</code>, DNS amplification with <code>1:1000</code> psample, per-source UDP policer, SYN flood with TTL, NTP monlist shadow offset, IPv6 UDP drop), simulated PPS/L1-bps counters, a protected VIP profile (<code>edge-https-vip</code>), two GoBGP peers, and a demo threat feed.</p>
 
         <figure class="doc-figure">
           <img src="../assets/screenshots/webui-ruleset.png" alt="Spillway Web UI Ruleset view running in demo simulator mode" width="1600" height="960" data-zoom-img>
@@ -147,7 +147,7 @@ docker compose up --build</pre>
 
         <div class="code-frame">
           <div class="code-frame-head">
-            <span>Shell: Production Container Mode (Live VPP + Live GoBGP)</span>
+            <span>Shell: Live VPP + Live GoBGP (no network interface yet)</span>
             <button type="button" class="copy-btn" data-copy="#cmd-docker-prod">Copy</button>
           </div>
           <pre id="cmd-docker-prod">FASTACL_UI_USER=admin \
@@ -157,10 +157,80 @@ FASTACL_GOBGP_ROUTER_ID=192.0.2.1 \
 docker compose up -d --build</pre>
         </div>
 
+        <div class="callout callout-warn">
+          <div class="callout-head">
+            <span class="stamp stamp-ochre">FILTERS NOTHING YET</span>
+            <span>VPP starts with only <code>local0</code></span>
+          </div>
+          <p>The container is healthy, but no traffic passes through VPP until you <a href="#docker-nic">attach network interfaces</a>. Until then the container log says <em>VPP has no network interface, so nothing is filtered</em>, and <code>interfaces_enabled</code> in <code>GET /api/overview</code> is <code>0</code>.</p>
+        </div>
+
+        <h3 id="docker-nic">Attach network interfaces</h3>
+        <p>The image uses host interfaces through Linux <code>AF_PACKET</code> sockets. That works with any NIC but is much slower than DPDK. The image has no DPDK plugin, so it cannot take over a NIC: for high packet rates use the <a href="#build-vpp">bare-metal build</a>. You need two spare interfaces without IP addresses on the host, here <code>ens1f0</code> (dirty) and <code>ens1f1</code> (clean), and Docker Compose 2.24 or later.</p>
+        <p>Write the VPP commands for your network to <code>interfaces.vpp</code> next to <code>docker-compose.yml</code>:</p>
+
+        <div class="code-frame">
+          <div class="code-frame-head">
+            <span>interfaces.vpp: Example for a Routed Scrubber</span>
+            <button type="button" class="copy-btn" data-copy="#cmd-docker-interfaces">Copy</button>
+          </div>
+          <pre id="cmd-docker-interfaces">create host-interface name ens1f0 hw-addr 02:fe:00:00:00:01
+create host-interface name ens1f1 hw-addr 02:fe:00:00:00:02
+set interface ip address host-ens1f0 10.1.0.1/24
+set interface ip address host-ens1f1 10.2.0.1/24
+set interface fastacl host-ens1f0 enable
+set interface state host-ens1f0 up
+set interface state host-ens1f1 up</pre>
+        </div>
+
+        <p>VPP gets MAC addresses of its own, so the host does not route the same packets past the filter. The host interfaces must therefore be promiscuous. Make that permanent, then start the stack on the host network:</p>
+
+        <div class="code-frame">
+          <div class="code-frame-head">
+            <span>Shell: Promiscuous Interfaces (systemd-networkd) and Start</span>
+            <button type="button" class="copy-btn" data-copy="#cmd-docker-nic">Copy</button>
+          </div>
+          <pre id="cmd-docker-nic">sudo tee /etc/systemd/network/05-spillway.network &lt;&lt;'EOF'
+[Match]
+Name=ens1f0 ens1f1
+
+[Link]
+Promiscuous=yes
+RequiredForOnline=no
+
+[Network]
+LinkLocalAddressing=no
+EOF
+sudo networkctl reload
+
+export FASTACL_UI_PASS="replace-with-strong-password"
+docker compose -f docker-compose.yml -f docker-compose.nic.yml up -d --build
+sleep 10
+docker exec spillway vppctl show fastacl interface</pre>
+        </div>
+
+        <ul>
+          <li>The container runs <code>interfaces.vpp</code> each time it starts VPP, before the Web UI. If a command fails, the container stops and its log names the command.</li>
+          <li><strong>Give both <code>-f</code> options in every later <code>docker compose</code> command for this stack</strong>, also for an upgrade or a restore. Without them, <code>docker compose up</code> recreates the container without the network interfaces, and traffic through VPP stops.</li>
+          <li>On the host network the Web UI listens on <code>127.0.0.1:8080</code> and GoBGP on port 179 of all host addresses.</li>
+          <li>For other VPP settings, such as worker threads, mount your own <code>startup.conf</code> and set <code>FASTACL_VPP_CONF</code> to its path in the container. Start from the image's <code>/etc/vpp/startup.conf</code>.</li>
+          <li>Read <a href="#restart-window">what happens when VPP restarts</a> before you rely on the filter.</li>
+        </ul>
+
+        <h3>Access, data and credentials</h3>
+        <p>The Web UI is published on <code>127.0.0.1:8080</code> of the host only. To reach it from elsewhere, put a <a href="#tls-proxy">TLS proxy</a> in front and set <code>FASTACL_UI_SECURE_COOKIES=1</code>, or use an SSH tunnel: <code>ssh -L 8080:127.0.0.1:8080 your-host</code>.</p>
         <p>The container mounts a persistent volume at <code>/var/lib/fastacl</code> (storing SQLite rules, IP sets, snapshots, RBAC users, and audit logs) and automatically sets <code>FASTACL_UI_AUTO_RESTORE=true</code> so desired policy restores into VPP on restart.</p>
+        <p>Outside demo mode with the mock backend, the container refuses to start without strong credentials:</p>
+        <ul>
+          <li>Set <code>FASTACL_UI_PASS</code> (at least 12 characters) or <code>FASTACL_UI_PASS_HASH</code> (a hash of a strong password, generated with <code>--hash-password</code>). In a <code>.env</code> file, put the hash in single quotes: <code>FASTACL_UI_PASS_HASH='scrypt$v2$...'</code>. Otherwise Compose replaces the parts after <code>$</code>, and the container refuses the hash.</li>
+          <li>Leave <code>FASTACL_UI_SECRET</code> unset for a random cookie-signing key, or set at least 32 characters.</li>
+          <li>If the data volume still has a user with a well-known password such as the old default <code>fastacl</code>, startup stops with <em>Revoke the legacy default login</em>. Change such passwords before you upgrade, or start with a new volume.</li>
+        </ul>
+        <p>These variables only create the admin user. Once the volume has that user, change the password under <strong>Engine &amp; Admin</strong> in the Web UI. The user keeps its role unless you select another one.</p>
+        <p>VPP, GoBGP and the Web UI run as one unit. If one of them crashes, the container stops all three and Docker starts it again. <strong>A crash of the Web UI or GoBGP therefore interrupts traffic through VPP as well</strong>, for about 3 seconds in our test, and the filter was armed after 11. If that is not acceptable, run VPP on the host and the Web UI separately.</p>
 
         <h2 id="build-vpp">3. Bare-Metal Out-of-Tree Build (FD.io VPP 25.10 / 26.06)</h2>
-        <p>For 100 GbE bare-metal scrubbers running DPDK NICs (e.g. NVIDIA ConnectX-6/7 or Intel E810), install VPP's development packages from packagecloud and compile Spillway's C plugin directly on the host:</p>
+        <p>For bare-metal scrubbers with DPDK NICs, install VPP's development packages from packagecloud and compile Spillway's C plugin directly on the host:</p>
 
         <div class="code-frame">
           <div class="code-frame-head">
@@ -170,44 +240,111 @@ docker compose up -d --build</pre>
           <pre id="cmd-build-vpp"># 1. Add FD.io VPP 25.10 repository (or 2606 for VPP 26.06)
 curl -fsSL https://packagecloud.io/install/repositories/fdio/2510/script.deb.sh | sudo bash
 
-# 2. Install VPP runtime, dev headers, Python API bindings, and libnl-genl for psample
+# 2. Keep VPP from starting before it is configured: with DPDK it takes NICs that are down
+sudo systemctl mask vpp
+
+# 3. Install VPP runtime, dev headers, Python API bindings, and libnl-genl for psample
 sudo apt-get update
 sudo apt-get install -y \
   build-essential cmake ninja-build \
   libnl-3-dev libnl-genl-3-dev python3-ply python3-vpp-api \
-  vpp vpp-plugin-core vpp-dev libvppinfra libvppinfra-dev
+  vpp vpp-plugin-core vpp-plugin-dpdk vpp-dev libvppinfra libvppinfra-dev
 
-# 3. Build Spillway out-of-tree
+# 4. Build Spillway out-of-tree
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -G Ninja
 cmake --build build -j"$(nproc)"</pre>
         </div>
 
-        <p>This produces <code>build/lib/vpp_plugins/fastacl_plugin.so</code> and <code>build/fastacl.api.json</code>. Enable the plugin in <code>/etc/vpp/startup.conf</code>:</p>
+        <p>This produces <code>build/lib/vpp_plugins/fastacl_plugin.so</code> and <code>build/src/plugins/fastacl/fastacl.api.json</code>. Add these stanzas to the packaged <code>/etc/vpp/startup.conf</code> to enable the plugin:</p>
 
         <div class="code-frame">
           <div class="code-frame-head">
-            <span>/etc/vpp/startup.conf: Load Spillway Plugin</span>
+            <span>Add to /etc/vpp/startup.conf: Load Spillway Plugin</span>
             <button type="button" class="copy-btn" data-copy="#cmd-vpp-conf">Copy</button>
           </div>
           <pre id="cmd-vpp-conf">plugins {
-  path /path/to/spillway/build/lib/vpp_plugins
+  add-path /path/to/spillway/build/lib/vpp_plugins
   plugin fastacl_plugin.so { enable }
 }
 
 fastacl {
   tss-bihash-buckets 65536
-}</pre>
+}
+
+dpdk { no-pci }</pre>
         </div>
 
+        <div class="callout callout-warn">
+          <div class="callout-head">
+            <span class="stamp stamp-ochre">KEEP A DPDK STANZA</span>
+            <span>Without one, VPP takes every NIC that is down</span>
+          </div>
+          <p>VPP with the DPDK plugin and no <code>dpdk</code> stanza takes every network interface of the host that is down. <code>no-pci</code> makes it leave all NICs alone until you <a href="#attach-nic">name the ones it may take</a>. Interfaces that are up are skipped, but do not rely on that for the NIC you are connected through.</p>
+        </div>
+
+        <p>Use <code>add-path</code>, not <code>path</code>: <code>path</code> replaces VPP's own plugin directory, which hides all other plugins. Without <code>dpdk_plugin.so</code>, VPP does not start with a <code>dpdk { }</code> stanza.</p>
+        <p>Also remove the <code>api-trace { on }</code> stanza that the stock <code>startup.conf</code> ships with: VPP keeps a copy of every binary API message in the main heap, and rule batches eventually exhaust it.</p>
+
+        <p>Then start VPP:</p>
+
+        <div class="code-frame">
+          <div class="code-frame-head">
+            <span>Shell: Start VPP with Your Configuration</span>
+            <button type="button" class="copy-btn" data-copy="#cmd-start-vpp">Copy</button>
+          </div>
+          <pre id="cmd-start-vpp">sudo systemctl unmask vpp
+sudo systemctl enable --now vpp</pre>
+        </div>
+
+        <h3 id="attach-nic">Give VPP its network interfaces</h3>
+        <p>VPP takes a NIC over from Linux through DPDK. The steps below are for NICs that DPDK drives through VFIO, such as Intel's. NVIDIA ConnectX NICs stay on their <code>mlx5_core</code> kernel driver: skip the <code>vfio-pci</code> lines for them. Find the PCI address with <code>lspci</code>, set the interface down (VPP skips one that is up), load the VFIO driver, and replace <code>dpdk { no-pci }</code> in <code>startup.conf</code> with a stanza that names the NIC:</p>
+
+        <div class="code-frame">
+          <div class="code-frame-head">
+            <span>Shell: Attach a NIC to VPP</span>
+            <button type="button" class="copy-btn" data-copy="#cmd-attach-nic">Copy</button>
+          </div>
+          <pre id="cmd-attach-nic">echo vfio-pci | sudo tee /etc/modules-load.d/vfio-pci.conf
+sudo modprobe vfio-pci
+sudo ip link set ens1f0 down
+
+# One dev line for each NIC, with your PCI addresses
+sudo sed -i '/^dpdk { no-pci }$/d' /etc/vpp/startup.conf
+sudo tee -a /etc/vpp/startup.conf &lt;&lt;'EOF'
+dpdk {
+  dev 0000:81:00.0
+}
+EOF
+
+sudo systemctl restart vpp
+sleep 10
+sudo vppctl show interface</pre>
+        </div>
+
+        <p>The interface appears with a name such as <code>GigabitEthernet0/3/0</code>. If only <code>local0</code> is listed, look for <code>Skipping PCI device</code> in <code>journalctl -u vpp</code>. These steps were tested on VPP 25.10 and 26.06 with emulated Intel 82576 NICs, not with physical ones. See <a href="reference.html#tuning-100g">tuning</a> for queues, descriptors and memory.</p>
+
         <h2 id="connect-webui">4. Connect the Web UI to Live VPP + Persistence</h2>
-        <p>Generate a <code>scrypt</code> password hash so plaintext credentials never appear in shell history or process lists, then point <code>python3 -m webui</code> at VPP's binary API socket:</p>
+        <p>Managed GoBGP mode needs the <code>gobgpd</code> and <code>gobgp</code> programs. Without them the launch below ends with <code>FileNotFoundError: 'gobgpd'</code>. Install them first, or use <code>--gobgp-mode mock</code> if you do not need BGP:</p>
+
+        <div class="code-frame">
+          <div class="code-frame-head">
+            <span>Shell: Install GoBGP 4.12.0 (amd64)</span>
+            <button type="button" class="copy-btn" data-copy="#cmd-gobgp">Copy</button>
+          </div>
+          <pre id="cmd-gobgp">curl -fsSL -o /tmp/gobgp.tar.gz https://github.com/osrg/gobgp/releases/download/v4.12.0/gobgp_4.12.0_linux_amd64.tar.gz
+echo "d8c13378acab82f2c962b1dc865b431f0c3f111cd027099f3b8da3f0a5ec6e8c  /tmp/gobgp.tar.gz" | sha256sum -c -
+sudo tar -xzf /tmp/gobgp.tar.gz -C /usr/local/bin gobgp gobgpd</pre>
+        </div>
+
+        <p>To try the Web UI by hand, run these commands as root from the Spillway repo root (root may open VPP's API socket and BGP port 179). For permanent use, set up <a href="#webui-service">the service</a> instead. The Web UI discovers <code>fastacl.api.json</code> in the build tree automatically. Generate a <code>scrypt</code> password hash, then point <code>python3 -m webui</code> at VPP's binary API socket:</p>
 
         <div class="code-frame">
           <div class="code-frame-head">
             <span>Shell: Production Web UI Launch with SQLite &amp; Managed GoBGP</span>
             <button type="button" class="copy-btn" data-copy="#cmd-webui-live">Copy</button>
           </div>
-          <pre id="cmd-webui-live">export FASTACL_UI_USER=admin
+          <pre id="cmd-webui-live">mkdir -p -m 700 /var/lib/spillway
+export FASTACL_UI_USER=admin
 export FASTACL_UI_PASS_HASH="$(python3 -m webui --hash-password 'your-strong-password')"
 export FASTACL_UI_HOST=127.0.0.1
 export FASTACL_UI_PORT=8080
@@ -218,11 +355,60 @@ export FASTACL_UI_SECURE_COOKIES=1
 python3 -m webui \
   --backend vpp \
   --api-socket /run/vpp/api.sock \
-  --api-json /path/to/spillway/build/fastacl.api.json \
   --gobgp-mode managed \
   --gobgp-asn 65001 \
   --gobgp-router-id 192.0.2.1</pre>
         </div>
+
+        <p>If you set no password or hash, <code>python3 -m webui</code> prints a random admin password at startup (with <code>--demo</code> the password is <code>fastacl</code>). With <code>FASTACL_UI_SECURE_COOKIES=1</code>, sign in through the <a href="#tls-proxy">HTTPS proxy</a>: browser logins over plain HTTP get <code>403</code>. Without <code>FASTACL_UI_HOST=127.0.0.1</code> the Web UI is reachable from the network over plain HTTP, so put a <a href="#tls-proxy">TLS proxy</a> in front.</p>
+
+        <h3 id="webui-service">Start the Web UI at boot</h3>
+        <p>VPP saves no rules. <strong>After a reboot the filter is empty until the Web UI runs</strong>, so start it with the system. This unit runs it as its own user, which may use VPP's API socket through the <code>vpp</code> group, and keeps the database private. Run the commands from the repo root after you built the plugin:</p>
+
+        <div class="code-frame">
+          <div class="code-frame-head">
+            <span>Shell: systemd Service for the Web UI</span>
+            <button type="button" class="copy-btn" data-copy="#cmd-webui-service">Copy</button>
+          </div>
+          <pre id="cmd-webui-service">sudo useradd --system --user-group --groups vpp --no-create-home spillway
+sudo mkdir -p /opt/spillway /etc/spillway
+sudo cp -r webui build /opt/spillway/
+
+sudo install -m 600 /dev/null /etc/spillway/webui.env
+sudo tee /etc/spillway/webui.env &gt;/dev/null &lt;&lt;EOF
+FASTACL_UI_PASS_HASH='$(python3 -m webui --hash-password 'your-strong-password')'
+FASTACL_UI_HOST=127.0.0.1
+FASTACL_UI_DB=/var/lib/spillway/spillway.db
+FASTACL_UI_AUTO_RESTORE=true
+FASTACL_UI_SECURE_COOKIES=1
+EOF
+
+sudo tee /etc/systemd/system/spillway-webui.service &gt;/dev/null &lt;&lt;'EOF'
+[Unit]
+Description=Spillway Web UI
+Wants=vpp.service
+After=vpp.service network.target
+
+[Service]
+User=spillway
+WorkingDirectory=/opt/spillway
+EnvironmentFile=/etc/spillway/webui.env
+StateDirectory=spillway
+StateDirectoryMode=0700
+AmbientCapabilities=CAP_NET_BIND_SERVICE
+ExecStart=/usr/bin/python3 -m webui --backend vpp --gobgp-mode managed --gobgp-asn 65001 --gobgp-router-id 192.0.2.1 --gobgp-listen-port 179
+Restart=always
+RestartSec=2
+
+[Install]
+WantedBy=multi-user.target
+EOF
+sudo systemctl daemon-reload
+sudo systemctl enable --now spillway-webui
+systemctl status spillway-webui</pre>
+        </div>
+
+        <p>The service follows a VPP restart by itself. Traffic still passes unfiltered for some seconds, see <a href="#restart-window">below</a>.</p>
 
         <h2 id="first-rules">5. Arm an Interface &amp; Verify Your First Rules</h2>
         <p>Enable Spillway on your Dirty Ingress interface (same command for both L2 bridged and L3 routed interfaces), install an allowlist and mitigation rule, and check classifier health:</p>
@@ -246,13 +432,31 @@ show fastacl tuples
 show fastacl aggregate-counters</pre>
         </div>
 
-        <div class="callout callout-warn">
+        <div class="callout callout-info">
           <div class="callout-head">
-            <span class="stamp stamp-ochre">PRODUCTION WARNING</span>
-            <span>Use the Web UI or Binary API on multi-worker VPP hosts</span>
+            <span class="stamp stamp-blue">CLI OR WEB UI</span>
+            <span>Make lasting changes in the Web UI or REST API</span>
           </div>
-          <p>Mutating <code>vppctl</code> CLI commands (<code>fastacl rule add/del</code>) are a lab/debug convenience and are <strong>not synchronized against VPP worker threads</strong>. In production with worker threads running, always mutate rules via the Spillway Web UI, REST API, GoBGP sync, or <code>vpp_papi</code> binary API, all of which execute safely under VPP's worker barrier. Read-only <code>show fastacl ...</code> commands are safe at any time.</p>
+          <p><code>vppctl</code> commands run under VPP's worker barrier, like the binary API, so they are safe with worker threads running. VPP itself does not save rules, though. The Web UI and REST API save the rule set after each change they make and re-apply it when VPP restarts.</p>
         </div>
+
+        <h3 id="restart-window">When VPP restarts, traffic passes unfiltered for some seconds</h3>
+        <p>VPP keeps no rules over a restart. The Web UI notices, reconnects and installs the saved rules again, which took between 1 and 10 seconds in our tests. <strong>From the moment the interfaces are up until then, VPP forwards all traffic unfiltered.</strong> An interface that only the Web UI arms is also unarmed during that time.</p>
+        <p>To shorten or close that window, put the commands into the file VPP runs at startup: <code>interfaces.vpp</code> for the container, or on bare metal a file of your own that you name once in <code>startup.conf</code>:</p>
+
+        <div class="code-frame">
+          <div class="code-frame-head">
+            <span>Shell: Run /etc/vpp/interfaces.vpp at Every VPP Start (bare metal)</span>
+            <button type="button" class="copy-btn" data-copy="#cmd-startup-config">Copy</button>
+          </div>
+          <pre id="cmd-startup-config">sudo sed -i 's|^unix {|&amp;\n  startup-config /etc/vpp/interfaces.vpp|' /etc/vpp/startup.conf</pre>
+        </div>
+
+        <ul>
+          <li><strong>Arm the interface there</strong> with <code>set interface fastacl &lt;if&gt; enable</code>. It is then armed at once, though still without rules.</li>
+          <li><strong>Add your most important drop rules there too</strong>, before the line that sets the interface up, for example <code>fastacl rule add order 10 dst 198.51.100.0/24 proto 17 src-port 53 action drop</code>. Keep the same rules in the Web UI: when it restores, it removes rules that it has not saved.</li>
+        </ul>
+        <p>In a test with the container, pings that a saved rule drops got through for 2 to 4 seconds after each of three VPP crashes. With the same rule in <code>interfaces.vpp</code> none got through, also three times.</p>
 
         <h2 id="run-tests">6. Run the Integration Test Suite</h2>
         <p>Spillway includes an end-to-end integration test suite that builds <code>fastacl_plugin.so</code>, launches real VPP instances, injects crafted IPv4/IPv6/L2 packets via VPP's packet generator (<code>pg</code>), and verifies every match criterion, active scrubbing engine, GoBGP sync, and Web UI API call:</p>
@@ -275,6 +479,8 @@ show fastacl aggregate-counters</pre>
 pytest -v webui/tests</pre>
         </div>
 
+        <p>To test a plugin built with AddressSanitizer and UndefinedBehaviorSanitizer, set <code>FASTACL_SANITIZE=1</code> inside the test container: <code>docker run --rm -e FASTACL_SANITIZE=1 -v "$PWD:/src:ro" fastacl-vpp-test:2510</code>. The build is off by default, and a full run needs about 15 GB of memory.</p>
+
         <h2 id="tls-proxy">7. Terminate TLS in Front of the Web UI</h2>
         <p>Bind the Web UI to <code>127.0.0.1:8080</code> with <code>--secure-cookies</code> and terminate HTTPS with Nginx or Caddy on your management VPN/LAN:</p>
 
@@ -287,6 +493,24 @@ pytest -v webui/tests</pre>
     reverse_proxy 127.0.0.1:8080
 }</pre>
         </div>
+
+        <ul>
+          <li><strong>Keep the <code>Host</code> header.</strong> The Web UI accepts logins and changes from a browser only when the page's origin matches <code>Host</code>, and expects <code>https</code> only with <code>--secure-cookies</code>. Otherwise they get <code>403</code>. Caddy passes <code>Host</code> by default; in Nginx add <code>proxy_set_header Host $http_host;</code>.</li>
+          <li><strong>Limit connections and login requests per client at the proxy.</strong> The Web UI allows 64 open connections per source address, and behind a proxy all clients share one address. A login flood through it can also delay or refuse other password logins. Signed-in sessions and API tokens keep working only while the proxy has fewer than 64 connections open to the Web UI.</li>
+          <li><strong>Do not expose port 8080 directly.</strong> See <a href="reference.html#sessions-limits">sessions and request limits</a>.</li>
+        </ul>
+
+        <h2 id="upgrade">8. Upgrade to 1.0</h2>
+        <p>Make a <a href="https://github.com/metajar/spillway/blob/main/webui/README.md#backup-and-restore" target="_blank" rel="noopener">backup</a> and follow the steps under <a href="https://github.com/metajar/spillway/blob/main/webui/README.md#upgrade-and-rollback" target="_blank" rel="noopener">Upgrade and rollback</a>. An upgrade of the container interrupts traffic, and then traffic passes unfiltered for some seconds. Coming from a version before 1.0, these things change:</p>
+        <ul>
+          <li><strong>Switch each interface on once.</strong> Earlier versions did not save which interfaces are filtered. After the upgrade they pass traffic unfiltered, without an error, unless <code>interfaces.vpp</code> or VPP's startup script enables them. Switch them on under <strong>Datapath &amp; Scrub</strong>; 1.0 saves that.</li>
+          <li><strong>Compose publishes the Web UI on <code>127.0.0.1:8080</code> only.</strong> To reach it from elsewhere, use a <a href="#tls-proxy">TLS proxy</a> or an SSH tunnel.</li>
+          <li><strong>The old default password is refused.</strong> Change the password <code>fastacl</code> in the Web UI before you upgrade, or the container does not start.</li>
+          <li><strong>Set <code>FASTACL_UI_PASS</code> (at least 12 characters) or <code>FASTACL_UI_PASS_HASH</code> before <code>docker compose up</code></strong>, for example in a <code>.env</code> file next to <code>docker-compose.yml</code>. Put the hash in single quotes there: <code>FASTACL_UI_PASS_HASH='scrypt$v2$...'</code>. Otherwise Compose replaces the parts after <code>$</code>, and the container refuses the hash. The old file supplied a default, the new one does not: without it the container restarts in a loop, VPP does not run and traffic stops. The variable does not change the password of a user that already exists.</li>
+          <li><strong>With <code>docker-compose.nic.yml</code>, give both <code>-f</code> options</strong> in the upgrade command too, or the container loses its network interfaces.</li>
+          <li><strong>Without <code>--auto-restore</code>, choose Apply or Keep.</strong> If saved rules or settings are missing in VPP, the Web UI now says so and saves no changes to rules, IP sets and scrub settings until an operator chooses <a href="gobgp-and-automation.html#unapplied">Apply saved state or Keep what VPP has</a>. The container restores by itself.</li>
+          <li><strong>Feeds are applied whole or not at all.</strong> Feeds over 8 MiB, incomplete ones and compressed ones now fail the sync, and the IP set keeps its old entries. Split larger feeds, and check the status of each <a href="flowspec-and-rules.html#ipsets-feeds">feed</a> after the upgrade.</li>
+        </ul>
 
         <nav class="docs-pager" aria-label="Chapter pagination">
           <a class="pager-link" href="ddos-scrubbing-101.html">
@@ -311,6 +535,7 @@ pytest -v webui/tests</pre>
         <li><a href="#first-rules">5. Arm Interface &amp; Rules</a></li>
         <li><a href="#run-tests">6. Integration Tests</a></li>
         <li><a href="#tls-proxy">7. TLS Reverse Proxy</a></li>
+        <li><a href="#upgrade">8. Upgrade to 1.0</a></li>
       </ul>
     </aside>
   </div>
@@ -332,6 +557,6 @@ pytest -v webui/tests</pre>
     <div id="lightbox-body" class="lightbox-body"></div>
   </dialog>
 
-  <script type="module" src="../assets/js/site.js"></script>
+  <script type="module" src="../assets/js/site.js?v=1.0"></script>
 </body>
 </html>

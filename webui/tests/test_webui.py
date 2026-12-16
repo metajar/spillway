@@ -4,11 +4,18 @@
 from __future__ import annotations
 
 import base64
+import gzip
 import http.cookiejar
 import json
+import sqlite3
 import sys
+import threading
 import urllib.error
 import urllib.request
+from concurrent.futures import ThreadPoolExecutor
+from email.message import Message
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from io import BytesIO
 from pathlib import Path
 
 import pytest
@@ -30,6 +37,7 @@ from webui.models import (
     parse_cli_script,
 )
 from webui.server import FastACLWebServer
+from webui.storage import ControlPlaneStore
 
 
 # ---------------------------------------------------------------------------
@@ -51,6 +59,8 @@ class HttpClient:
         headers: dict[str, str] | None = None,
     ) -> tuple[int, object, dict[str, str]]:
         hdrs = dict(headers or {})
+        if method in {"POST", "PUT", "DELETE"}:
+            hdrs.setdefault("Origin", self.base_url)
         data: bytes | None = None
         if body is not None:
             data = json.dumps(body).encode("utf-8")
@@ -388,6 +398,231 @@ def test_rules_crud_reorder_edit_import_export(webui_server):
     assert st == 200 and listed["count"] == 0
 
 
+def test_decorated_rules_item_reposts_to_batch(webui_server):
+    """A decorated GET /api/rules item (origin, rank, IP set names) re-POSTs as-is."""
+    base_url, _, _ = webui_server
+    client = HttpClient(base_url)
+    assert client.request("POST", "/api/auth/login", {"username": "admin", "password": "s3cret-pass"})[0] == 200
+
+    st, created, _ = client.request("POST", "/api/ipsets", {"name": "rt", "entries": ["192.0.2.0/24"]})
+    assert st == 201
+    sid = created["ipset"]["set_id"]
+    st, _, _ = client.request(
+        "POST", "/api/rules", {"order": 10, "match": {"dst_ipset_id": sid}, "action": {"type": "drop"}}
+    )
+    assert st == 201
+    st, _, _ = client.request(
+        "POST", "/api/rules",
+        {"order": 20, "match": {"src_ipset_id": sid}, "action": {"type": "drop", "ttl_sec": 300}},
+    )
+    assert st == 201
+
+    st, res, _ = client.request("GET", "/api/rules")
+    assert st == 200 and res["count"] == 2
+    items = res["rules"]
+    assert all("source" in r and "rank" in r and "order_tie" in r for r in items)
+    assert items[0]["match"]["dst_ipset_name"] == "rt"
+    assert items[1]["match"]["src_ipset_name"] == "rt"
+
+    ids = [r["rule_index"] for r in items]
+    st, res, _ = client.request("POST", "/api/rules/bulk-delete", {"rule_indices": ids})
+    assert st == 200 and len(res["deleted"]) == 2
+
+    # Post the decorated GET payloads back unchanged.
+    st, res, _ = client.request("POST", "/api/rules/batch", {"rules": items})
+    assert st == 201 and res["added"] == 2 and res["skipped_duplicates"] == 0
+
+    st, res, _ = client.request("GET", "/api/rules")
+    assert st == 200 and res["count"] == 2
+    by_order = {r["order"]: r for r in res["rules"]}
+    assert by_order[10]["match"]["dst_ipset_id"] == sid
+    assert by_order[10]["match"]["dst_ipset_name"] == "rt"
+    assert by_order[20]["action"]["ttl_sec"] == 300
+
+
+def _answer(body: bytes) -> BytesIO:
+    """Stand-in for the HTTPResponse of an outbound request."""
+    answer = BytesIO(body)
+    answer.status, answer.length, answer.chunked, answer.headers = 200, None, False, Message()
+    return answer
+
+
+@pytest.mark.parametrize("operation", ["manual-feed", "scheduled-feed", "cluster", "bgp-response"])
+def test_rule_add_completes_while_sync_waits_for_network(webui_server, monkeypatch, operation):
+    base_url, _, server = webui_server
+    client = HttpClient(base_url)
+    assert client.request("POST", "/api/auth/login", {"username": "admin", "password": "s3cret-pass"})[0] == 200
+    entered, release = threading.Event(), threading.Event()
+    url = "https://peer.invalid/feed" if operation != "cluster" else "https://peer.invalid/api/cluster/receive"
+
+    def blocked_urlopen(req, *, timeout):
+        assert req.full_url == url
+        if operation == "cluster":
+            assert json.loads(req.data)["state"]["rules"] == []
+        entered.set()
+        assert release.wait(5), "test never released the network call"
+        return _answer(b'{"restored_rules": 0}' if operation == "cluster" else b"203.0.113.0/24\n")
+
+    # The outbound seam of webui.intelligence (restricted-redirect opener).
+    monkeypatch.setattr("webui.intelligence._open_outbound", blocked_urlopen)
+    sync_body = None
+    if operation == "cluster":
+        assert client.request("POST", "/api/cluster/nodes", {"name": "peer", "url": "https://peer.invalid"})[0] == 201
+        path = "/api/cluster/sync"
+    elif operation == "bgp-response":
+        def blocked_list_rib():
+            entered.set()
+            assert release.wait(5), "test never released the RIB read"
+            return []
+
+        monkeypatch.setattr(server.gobgp, "list_unicast_rib", blocked_list_rib)
+        path = "/api/bgp/divert"
+        sync_body = {"prefix": "192.0.2.10/32"}
+    else:
+        st, body, _ = client.request(
+            "POST", "/api/feeds",
+            {"name": "feed", "ipset_name": "feed", "url": url, "enabled": operation == "scheduled-feed"},
+        )
+        assert st == 201
+        path = f"/api/feeds/{body['feed']['id']}/sync"
+
+    applied = threading.Event()
+    record_audit = server.store.record_audit
+
+    def audit(actor, role, action, target, details=None):
+        result = record_audit(actor, role, action, target, details)
+        if action == "feed.sync":
+            applied.set()
+        return result
+
+    if operation == "scheduled-feed":
+        monkeypatch.setattr(server.store, "record_audit", audit)
+
+    rule = {"order": 10, "match": {"dst": "198.51.100.0/24"}, "action": {"type": "drop"}}
+    with ThreadPoolExecutor(max_workers=2) as workers:
+        if operation == "scheduled-feed":
+            sync = workers.submit(server._automation_loop, 0.01)
+        else:
+            sync = workers.submit(client.request, "POST", path, sync_body)
+        try:
+            assert entered.wait(2), "sync never reached the network call"
+            mutation = workers.submit(client.request, "POST", "/api/rules", rule)
+            assert mutation.result(timeout=2)[0] == 201
+            release.set()
+            if operation == "scheduled-feed":
+                assert applied.wait(2), "scheduled sync did not apply the fetched entries"
+        finally:
+            release.set()
+            if operation == "scheduled-feed":
+                server._automation_stop.set()
+        result = sync.result(timeout=3)
+
+    if operation == "cluster":
+        assert result[:2] == (200, {"pushed_nodes": 1, "results": [{"node": "peer", "ok": True, "status": "ok (0 rules)"}]})
+        assert server.store.list_cluster_nodes()[0]["last_status"] == "ok (0 rules)"
+    elif operation == "bgp-response":
+        assert result[0] == 200 and result[1]["unicast_rib"] == []
+    else:
+        if operation == "manual-feed":
+            assert result[0] == 200 and result[1]["synced_count"] == 1
+        assert server.store.list_ipset_entries("feed") == ["203.0.113.0/24"]
+
+
+@pytest.mark.parametrize("change", ["delete", "disable", "replace-url"])
+def test_feed_sync_does_not_apply_stale_fetch(webui_server, monkeypatch, change):
+    base_url, backend, server = webui_server
+    client = HttpClient(base_url)
+    assert client.request("POST", "/api/auth/login", {"username": "admin", "password": "s3cret-pass"})[0] == 200
+    config = {"name": "feed", "ipset_name": "feed", "url": "https://feed.invalid/old"}
+    st, body, _ = client.request("POST", "/api/feeds", config)
+    assert st == 201
+    feed_id = body["feed"]["id"]
+    entered, release = threading.Event(), threading.Event()
+
+    def blocked_urlopen(req, *, timeout):
+        assert req.full_url == config["url"]
+        entered.set()
+        assert release.wait(5), "test never released the feed fetch"
+        return _answer(b"203.0.113.0/24\n")
+
+    monkeypatch.setattr("webui.intelligence._open_outbound", blocked_urlopen)
+    with ThreadPoolExecutor(max_workers=2) as workers:
+        sync = workers.submit(client.request, "POST", f"/api/feeds/{feed_id}/sync")
+        try:
+            assert entered.wait(2), "sync never started fetching"
+            if change == "delete":
+                mutation = workers.submit(client.request, "DELETE", f"/api/feeds/{feed_id}")
+                assert mutation.result(timeout=2)[0] == 200
+            else:
+                update = {"enabled": False} if change == "disable" else {"url": "https://feed.invalid/new"}
+                mutation = workers.submit(client.request, "POST", "/api/feeds", {**config, **update})
+                assert mutation.result(timeout=2)[0] == 201
+        finally:
+            release.set()
+        assert sync.result(timeout=3)[0] == (404 if change == "delete" else 400)
+
+    assert backend.list_ipsets() == []
+    assert server.store.list_ipset_entries("feed") == []
+    feed = server.store.get_feed(feed_id)
+    assert feed is None or feed["last_sync_at"] is None
+
+
+def test_feed_fetch_error_records_unchanged_status(webui_server, monkeypatch):
+    base_url, backend, server = webui_server
+    client = HttpClient(base_url)
+    assert client.request("POST", "/api/auth/login", {"username": "admin", "password": "s3cret-pass"})[0] == 200
+    feed = server.store.upsert_feed({"name": "feed", "ipset_name": "feed", "url": "https://feed.invalid"})
+
+    def fail_urlopen(req, *, timeout):
+        raise TimeoutError("peer unavailable")
+
+    monkeypatch.setattr("webui.intelligence._open_outbound", fail_urlopen)
+    st, body, _ = client.request("POST", f"/api/feeds/{feed['id']}/sync")
+    assert st == 502 and body["error"] == "Failed to fetch feed 'feed'"
+    current = server.store.get_feed(feed["id"])
+    assert current["last_status"] == "error: fetch failed" and current["last_count"] == 0
+    assert backend.list_ipsets() == []
+
+
+@pytest.mark.parametrize("second, size, reason", [
+    (b"203.0.113.0/24\n" * 600_000, None, "feed is larger than 8 MiB"),
+    (b"203.0.113.0/24\n" * 2, 20, "feed is incomplete"),
+    (b"", None, "empty answer"),
+    (b"<html>\nlogin\n</html>\n", None, "no valid entry among 3 lines"),
+    (gzip.compress(b"203.0.113.0/24\n"), None, "compressed answer not supported"),
+], ids=["too-large", "cut", "empty", "html", "gzip"])
+def test_refused_feed_keeps_the_entries_and_says_why(webui_server, second, size, reason):
+    base_url, backend, server = webui_server
+    client = HttpClient(base_url)
+    assert client.request("POST", "/api/auth/login", {"username": "admin", "password": "s3cret-pass"})[0] == 200
+    body = [b"192.0.2.0/24\n198.51.100.7/32\n"]
+
+    class Feed(BaseHTTPRequestHandler):
+        def do_GET(self):
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(body[0])))
+            self.end_headers()
+            self.wfile.write(body[0][:size if len(body) > 1 else None])
+
+        def log_message(self, *args):
+            pass
+
+    with ThreadingHTTPServer(("127.0.0.1", 0), Feed) as source:
+        threading.Thread(target=source.serve_forever, daemon=True).start()
+        feed = server.store.upsert_feed(
+            {"name": "feed", "ipset_name": "feed", "url": f"http://127.0.0.1:{source.server_address[1]}/"})
+        sync = f"/api/feeds/{feed['id']}/sync"
+        assert client.request("POST", sync)[0] == 200
+        body[:] = [second, b""]
+        st, answer, _ = client.request("POST", sync)
+        source.shutdown()
+
+    assert st == 502 and answer["error"] == f"Failed to fetch feed 'feed': {reason}; its IP set is unchanged"
+    assert client.request("GET", "/api/feeds")[1]["feeds"][0]["last_status"] == f"error: {reason}"
+    assert sorted(backend.list_ipsets()[0]["entries"]) == ["192.0.2.0/24", "198.51.100.7/32"]
+    assert sorted(server.store.list_ipset_entries("feed")) == ["192.0.2.0/24", "198.51.100.7/32"]
+
+
 def test_v2_scrubber_ipsets_feeds_playground_autosig_snapshots_and_metrics(webui_server):
     """End-to-end verification of IP sets, feeds, shadow->enforce, Playground, Auto-Sig, Snapshots & Prometheus."""
     base_url, _, _ = webui_server
@@ -587,14 +822,32 @@ def test_v2_vips_anomaly_bgp_offload_rbac_and_cluster_sync(webui_server):
     )
     assert st == 200 and any(r["prefix"] == "198.51.100.50/32" for r in bgp_div["unicast_rib"])
 
-    # 3. NIC Hardware Offload promote & demote
+    # 3. NIC offload requests do not move rules out of software.
     st, off, _ = client.request("GET", "/api/offload")
     assert st == 200 and len(off["rules"]) >= 1
     elig_rule = next(r for r in off["rules"] if r["eligible"])
-    st, prom, _ = client.request("POST", f"/api/offload/{elig_rule['rule_index']}/promote", {})
-    assert st == 200 and prom["offloaded"] is True
-    st, dem, _ = client.request("POST", f"/api/offload/{elig_rule['rule_index']}/demote")
+    ri = elig_rule["rule_index"]
+    st, prom, _ = client.request("POST", f"/api/offload/{ri}/promote", {"nic_driver": "unverified"})
+    assert st == 200 and prom["offloaded"] is False
+    assert prom["status"] == "requested" and prom["reason"]
+    assert prom["nic_driver"] is None
+    assert prom["offload_info"]["status"] == "requested"
+    assert prom["offload_info"]["nic_driver"] is None
+
+    st, off, _ = client.request("GET", "/api/offload")
+    assert st == 200
+    requested = next(r for r in off["rules"] if r["rule_index"] == ri)
+    assert requested["offloaded"] is False
+    assert requested["status"] == "requested" and requested["reason"] == prom["reason"]
+    assert requested["offload_info"] == prom["offload_info"]
+
+    st, dem, _ = client.request("POST", f"/api/offload/{ri}/demote")
     assert st == 200 and dem["offloaded"] is False
+    st, off, _ = client.request("GET", "/api/offload")
+    assert st == 200
+    cleared = next(r for r in off["rules"] if r["rule_index"] == ri)
+    assert cleared["offloaded"] is False and cleared["status"] == "software"
+    assert cleared["offload_info"] is None
 
     # 4. RBAC: create viewer user & Bearer API token -> viewer gets 403 on write, 200 on read
     st, _, _ = client.request("POST", "/api/users", {"username": "readonly", "password": "view-pass", "role": "viewer"})
@@ -640,3 +893,74 @@ def test_v2_vips_anomaly_bgp_offload_rbac_and_cluster_sync(webui_server):
     finally:
         peer_srv.shutdown()
         peer_srv.server_close()
+
+
+def test_legacy_offload_row_is_only_a_request(tmp_path):
+    backend = MockBackend(demo=False, simulate_traffic=False)
+    rule = backend.add_rule(RuleSpec.from_dict({
+        "order": 10, "match": {"dst": "198.51.100.1/32"}, "action": {"type": "drop"},
+    }))
+    db_path = tmp_path / "legacy.sqlite3"
+    conn = sqlite3.connect(db_path)
+    try:
+        conn.execute("""
+            CREATE TABLE hw_offload_rules (
+                rule_index INTEGER PRIMARY KEY,
+                sw_if_index INTEGER NOT NULL DEFAULT 0,
+                nic_driver TEXT NOT NULL DEFAULT 'mlx5_core',
+                mode TEXT NOT NULL DEFAULT 'rte_flow',
+                status TEXT NOT NULL DEFAULT 'offloaded',
+                cli_cmd TEXT NOT NULL DEFAULT '',
+                updated_at REAL NOT NULL
+            )
+        """)
+        conn.execute("INSERT INTO hw_offload_rules (rule_index, updated_at) VALUES (?, 0)", (rule.rule_index,))
+        conn.commit()
+    finally:
+        conn.close()
+
+    store = ControlPlaneStore(db_path)
+    auth = AuthManager("admin", "s3cret-pass", secret_key="unit-test-secret")
+    with FastACLWebServer(("127.0.0.1", 0), backend=backend, auth=auth, store=store) as server:
+        server.start_background()
+        try:
+            host, port = server.server_address
+            client = HttpClient(f"http://{host}:{port}")
+            assert client.request("POST", "/api/auth/login", {"username": "admin", "password": "s3cret-pass"})[0] == 200
+            st, off, _ = client.request("GET", "/api/offload")
+            assert st == 200
+            (legacy,) = off["rules"]
+            assert legacy["rule_index"] == rule.rule_index and legacy["offloaded"] is False
+            assert legacy["status"] == "requested" and legacy["reason"]
+            assert legacy["offload_info"]["status"] == "requested"
+            assert legacy["offload_info"]["nic_driver"] is None
+
+            st, promoted, _ = client.request("POST", f"/api/offload/{rule.rule_index}/promote", {})
+            assert st == 200 and promoted["nic_driver"] is None
+        finally:
+            server.shutdown()
+            store.close()
+
+
+@pytest.mark.parametrize("dst_port", [9, "1000-2000", [1000, 2000], [9], "9-9"])
+def test_flowspec_withdraw_removes_local_rule(webui_server, dst_port):
+    base_url, backend, server = webui_server
+    client = HttpClient(base_url)
+    assert client.request("POST", "/api/auth/login", {"username": "admin", "password": "s3cret-pass"})[0] == 200
+    body = {
+        "match": {"dst": "198.51.100.10/32", "proto": 17, "dst_port": dst_port},
+        "action": {"type": "drop"},
+        "install_local": True,
+    }
+    st, announced, _ = client.request("POST", "/api/bgp/flowspec/announce", body)
+    assert st == 201, announced
+    (index,) = announced["local_ingest"]["rule_indices"]
+    assert [rule.rule_index for rule in backend.list_rules()] == [index]
+    assert index in server.store.list_flowspec_links()
+
+    st, withdrawn, _ = client.request("POST", "/api/bgp/flowspec/withdraw", body)
+    assert st == 200, withdrawn
+    assert withdrawn["flowspec_rib"] == []
+    assert withdrawn["removed_local_rules"] == [index]
+    assert backend.list_rules() == []
+    assert server.store.list_flowspec_links() == {}

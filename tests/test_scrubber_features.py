@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import time
+
 import pytest
 from scapy.all import (
     DNS,
@@ -17,6 +18,7 @@ from scapy.all import (
     TCP,
     UDP,
     VXLAN,
+    wrpcap,
 )
 
 from vpp_harness import (
@@ -145,6 +147,16 @@ def test_shadow_mode_dscp_remark_and_interface_redirect(vpp: VPPInstance) -> Non
     assert vpp.get_counters().total_redirected == 1
 
 
+def _wait_for_rule_orders(vpp: VPPInstance, orders: set[int]) -> list:
+    deadline = time.monotonic() + 3
+    while True:
+        rules = vpp.dump_rules()
+        if {r.order for r in rules} == orders:
+            return rules
+        assert time.monotonic() < deadline, f"Expected rule orders {orders}, got {[r.order for r in rules]}"
+        time.sleep(0.05)
+
+
 def test_rule_ttl_auto_expiry(vpp: VPPInstance) -> None:
     """Verify rule with ttl_sec drops initially and auto-expires in the dataplane."""
     m = make_api_match(dst="10.40.0.1/32", proto=17, dst_port=7777)
@@ -159,10 +171,75 @@ def test_rule_ttl_auto_expiry(vpp: VPPInstance) -> None:
     pkt = IP(src="10.1.1.1", dst="10.40.0.1") / UDP(sport=1234, dport=7777) / Raw(b"ttl-check")
     assert len(vpp.send_and_capture([pkt])) == 0
 
-    time.sleep(1.25)
+    _wait_for_rule_orders(vpp, set())
     assert len(vpp.send_and_capture([pkt])) == 1
-    rules_after = vpp.dump_rules()
-    assert rules_after[0].remaining_ttl_sec == 0
+
+
+def test_rule_ttl_reaps_and_reuses_slot(vpp: VPPInstance) -> None:
+    perm_match = make_api_match(dst="10.40.0.2/32")
+    ttl_match = make_api_match(dst="10.40.0.3/32")
+    assert vpp.add_rule(10, perm_match, make_api_action(ACTION_DROP)) == 0
+    pkt = IP(src="10.1.1.1", dst="10.40.0.2") / UDP(sport=1234, dport=7777) / Raw(b"permanent")
+    assert not vpp.send_and_capture([pkt])
+
+    assert vpp.add_rule(20, ttl_match, make_api_action(ACTION_DROP, ttl_sec=1)) == 0
+    before = {r.order: r for r in vpp.dump_rules()}
+    assert before[10].packet_count == 1
+    assert before[10].byte_count > 0
+    assert "10.40.0.3/32" in vpp.cli("show fastacl rules")
+
+    (permanent,) = _wait_for_rule_orders(vpp, {10})
+    shown = vpp.cli("show fastacl rules")
+    assert "10.40.0.3/32" not in shown
+    assert "10.40.0.2/32" in shown
+    assert permanent.rule_index == before[10].rule_index
+    assert permanent.packet_count == before[10].packet_count
+    assert permanent.byte_count == before[10].byte_count
+
+    assert vpp.add_rule(30, ttl_match, make_api_action(ACTION_DROP)) == 0
+    after = {r.order: r for r in vpp.dump_rules()}
+    assert after[30].rule_index == before[20].rule_index
+
+
+def test_rule_ttl_mass_expiry(vpp: VPPInstance) -> None:
+    rules = [
+        dict(order=i, match=make_api_match(dst="10.40.0.4/32"), action=make_api_action(ACTION_DROP, ttl_sec=1))
+        for i in range(50)
+    ]
+    reply = vpp.api.fastacl_rule_add_batch(count=len(rules), rules=rules)
+    assert reply.retval == 0 and reply.n_added == len(rules)
+    assert len(vpp.dump_rules()) == len(rules)
+    _wait_for_rule_orders(vpp, set())
+
+
+def test_rule_ttl_reaps_with_workers() -> None:
+    inst = VPPInstance(workers=2)
+    inst.start()
+    try:
+        assert "vpp_wk_1" in inst.cli("show threads")
+        pkt = IP(src="10.1.1.1", dst="10.40.0.5") / UDP(sport=1234, dport=7777) / Raw(b"worker")
+        pcap = inst.tmpdir / "ttl-worker.pcap"
+        wrpcap(str(pcap), [inst.wrap_l3(pkt)])
+        inst.cli(
+            f"packet-generator new {{ name ttl-worker worker 1 rate 1000 limit 10000 "
+            f"interface pg0 node ethernet-input pcap {pcap} }}"
+        )
+        assert inst.add_rule(10, make_api_match(dst="10.40.0.5/32"), make_api_action(ACTION_DROP, ttl_sec=1)) == 0
+        inst.cli("packet-generator enable-stream ttl-worker")
+
+        _wait_for_rule_orders(inst, set())
+        reaped = inst.get_counters()
+        assert reaped.total_dropped > 0
+        deadline = time.monotonic() + 1
+        while True:
+            counters = inst.get_counters()
+            assert counters.total_dropped == reaped.total_dropped
+            if counters.total_processed > reaped.total_processed:
+                break
+            assert time.monotonic() < deadline, "No traffic passed after reaping"
+            time.sleep(0.05)
+    finally:
+        inst.stop()
 
 
 def test_named_ipsets_ipv4_ipv6_and_negation(vpp: VPPInstance) -> None:

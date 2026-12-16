@@ -4,13 +4,33 @@
 from __future__ import annotations
 
 import hashlib
+import ipaddress
 import json
+import math
 import secrets
 import sqlite3
 import threading
 import time
+from collections.abc import Iterator
+from contextlib import contextmanager
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
+
+from .gobgp import AFI_SAFI_NAMES
+from .models import U32_MAX, RuleRecord, RuleSpec, ValidationError, _parse_bool, _parse_int
+
+def _parse_threshold(val: Any, name: str, hi: float = math.inf) -> float:
+    if isinstance(val, bool):
+        raise ValidationError(f"{name} must be a number")
+    try:
+        num = float(val)
+    except (TypeError, ValueError) as exc:
+        raise ValidationError(f"{name} must be a number") from exc
+    if not math.isfinite(num) or not 0 <= num <= hi:
+        raise ValidationError(f"{name} must be a finite number between 0 and {hi}")
+    return num
+
 
 VALID_ROLES = ("admin", "operator", "viewer")
 ROLE_RANK = {"viewer": 1, "operator": 2, "admin": 3}
@@ -18,6 +38,14 @@ ROLE_RANK = {"viewer": 1, "operator": 2, "admin": 3}
 
 def _sha256(val: str) -> str:
     return hashlib.sha256(val.encode("utf-8")).hexdigest()
+
+
+# Tables keyed by VPP rule index, and the column that changes when a row gets another rule.
+_RULE_TABLES = {"flowspec_rule_links": "created_at", "hw_offload_rules": "updated_at"}
+
+
+def _rule_spec_json(rule: dict[str, Any], ipsets: dict[str, str] | None, stamp: float) -> str:
+    return json.dumps({"rule": rule, "ipsets": ipsets or {}, "at": stamp}, separators=(",", ":"))
 
 
 class ControlPlaneStore:
@@ -28,9 +56,45 @@ class ControlPlaneStore:
         if self.db_path != ":memory:":
             Path(self.db_path).parent.mkdir(parents=True, exist_ok=True)
         self._lock = threading.RLock()
-        self._conn = sqlite3.connect(self.db_path, check_same_thread=False)
+        self._conn = sqlite3.connect(self.db_path, timeout=5.0, check_same_thread=False)
         self._conn.row_factory = sqlite3.Row
-        self._init_schema()
+        try:
+            # Migrate under a writer lock, including the schema introspection.
+            with self._conn:
+                self._init_schema()
+            if self.db_path != ":memory:":
+                self._enable_wal(deadline=time.monotonic() + 5.0)
+        except BaseException:
+            self._conn.close()
+            raise
+
+    def _enable_wal(self, deadline: float) -> None:
+        # Switching a rollback-journal database to WAL needs an exclusive lock;
+        # SQLite can return SQLITE_BUSY immediately there, skipping the busy
+        # timeout, so retry until the same 5 s budget is spent.
+        while True:
+            try:
+                self._conn.execute("PRAGMA journal_mode=WAL").fetchone()
+                return
+            except sqlite3.OperationalError as exc:
+                if "locked" not in str(exc) or time.monotonic() >= deadline:
+                    raise
+                time.sleep(0.01)
+
+    @contextmanager
+    def transaction(self) -> Iterator[None]:
+        """Serialize compound writes; nested calls roll back to their own savepoints."""
+        with self._lock:
+            # SQLite allows repeated savepoint names (the innermost is used).
+            self._conn.execute("SAVEPOINT control_write")
+            try:
+                yield
+                self._conn.execute("RELEASE control_write")
+            except BaseException:
+                if self._conn.in_transaction:
+                    self._conn.execute("ROLLBACK TO control_write")
+                    self._conn.execute("RELEASE control_write")
+                raise
 
     def close(self) -> None:
         with self._lock:
@@ -41,6 +105,7 @@ class ControlPlaneStore:
             cur = self._conn.cursor()
             cur.executescript(
                 """
+                BEGIN IMMEDIATE;
                 CREATE TABLE IF NOT EXISTS users (
                     username TEXT PRIMARY KEY,
                     password_hash TEXT NOT NULL,
@@ -126,6 +191,8 @@ class ControlPlaneStore:
                     peak_bps REAL NOT NULL DEFAULT 0,
                     mitigation_summary TEXT NOT NULL DEFAULT '',
                     auto_rule_indices_json TEXT NOT NULL DEFAULT '[]',
+                    auto_rule_spec_json TEXT,
+                    auto_scrub_modes_json TEXT NOT NULL DEFAULT '[]',
                     started_at REAL NOT NULL,
                     resolved_at REAL
                 );
@@ -156,11 +223,12 @@ class ControlPlaneStore:
                 CREATE TABLE IF NOT EXISTS hw_offload_rules (
                     rule_index INTEGER PRIMARY KEY,
                     sw_if_index INTEGER NOT NULL DEFAULT 0,
-                    nic_driver TEXT NOT NULL DEFAULT 'mlx5_core',
+                    nic_driver TEXT NOT NULL DEFAULT '',
                     mode TEXT NOT NULL DEFAULT 'rte_flow',
-                    status TEXT NOT NULL DEFAULT 'offloaded',
+                    status TEXT NOT NULL DEFAULT 'requested',
                     cli_cmd TEXT NOT NULL DEFAULT '',
-                    updated_at REAL NOT NULL
+                    updated_at REAL NOT NULL,
+                    rule_spec_json TEXT
                 );
                 CREATE TABLE IF NOT EXISTS flowspec_rule_links (
                     rule_index INTEGER PRIMARY KEY,
@@ -168,7 +236,8 @@ class ControlPlaneStore:
                     nlri TEXT NOT NULL DEFAULT '',
                     spec_json TEXT NOT NULL,
                     target_peer_ids_json TEXT NOT NULL DEFAULT '[]',
-                    created_at REAL NOT NULL
+                    created_at REAL NOT NULL,
+                    rule_spec_json TEXT
                 );
                 """
             )
@@ -185,17 +254,30 @@ class ControlPlaneStore:
                     "ALTER TABLE bgp_peers ADD COLUMN families_json TEXT NOT NULL "
                     "DEFAULT '[\"ipv4-unicast\",\"ipv6-unicast\",\"ipv4-flowspec\",\"ipv6-flowspec\"]'"
                 )
-            self._conn.commit()
+            incident_cols = {r["name"] for r in cur.execute("PRAGMA table_info(incidents)").fetchall()}
+            if "auto_rule_spec_json" not in incident_cols:
+                cur.execute("ALTER TABLE incidents ADD COLUMN auto_rule_spec_json TEXT")
+            if "auto_scrub_modes_json" not in incident_cols:
+                cur.execute("ALTER TABLE incidents ADD COLUMN auto_scrub_modes_json TEXT NOT NULL DEFAULT '[]'")
+            for table in _RULE_TABLES:
+                if "rule_spec_json" not in {r["name"] for r in cur.execute(f"PRAGMA table_info({table})")}:
+                    cur.execute(f"ALTER TABLE {table} ADD COLUMN rule_spec_json TEXT")
 
     # ------------------------------------------------------------------
     # Users & API tokens (RBAC)
     # ------------------------------------------------------------------
 
-    def upsert_user(self, username: str, password_hash: str, role: str = "operator") -> dict[str, Any]:
-        if role not in VALID_ROLES:
+    def upsert_user(self, username: str, password_hash: str, role: str | None = None) -> dict[str, Any]:
+        """Create or update a user. ``role=None`` keeps an existing user's role (new users get operator)."""
+        if role is not None and role not in VALID_ROLES:
             raise ValueError(f"role must be one of {VALID_ROLES}")
         now = time.time()
-        with self._lock:
+        with self.transaction():
+            row = self._conn.execute("SELECT role FROM users WHERE username=?", (username,)).fetchone()
+            if role is None:
+                role = row["role"] if row else "operator"
+            if row and row["role"] == "admin" and role != "admin" and self._admin_count() <= 1:
+                raise ValidationError("Cannot demote the last admin user")
             self._conn.execute(
                 """
                 INSERT INTO users (username, password_hash, role, created_at)
@@ -204,8 +286,10 @@ class ControlPlaneStore:
                 """,
                 (username, password_hash, role, now),
             )
-            self._conn.commit()
         return {"username": username, "role": role, "created_at": now}
+
+    def _admin_count(self) -> int:
+        return self._conn.execute("SELECT COUNT(*) FROM users WHERE role='admin'").fetchone()[0]
 
     def get_user(self, username: str) -> dict[str, Any] | None:
         with self._lock:
@@ -223,9 +307,11 @@ class ControlPlaneStore:
             return [dict(r) for r in rows]
 
     def delete_user(self, username: str) -> bool:
-        with self._lock:
+        with self.transaction():
+            row = self._conn.execute("SELECT role FROM users WHERE username=?", (username,)).fetchone()
+            if row and row["role"] == "admin" and self._admin_count() <= 1:
+                raise ValidationError("Cannot delete the last admin user")
             cur = self._conn.execute("DELETE FROM users WHERE username=?", (username,))
-            self._conn.commit()
             return cur.rowcount > 0
 
     def create_api_token(self, name: str, role: str, created_by: str) -> dict[str, Any]:
@@ -234,7 +320,7 @@ class ControlPlaneStore:
         plaintext = f"facl_{secrets.token_urlsafe(24)}"
         prefix = plaintext[:12]
         now = time.time()
-        with self._lock:
+        with self.transaction():
             cur = self._conn.execute(
                 """
                 INSERT INTO api_tokens (name, token_prefix, token_hash, role, created_by, created_at)
@@ -242,7 +328,6 @@ class ControlPlaneStore:
                 """,
                 (name, prefix, _sha256(plaintext), role, created_by, now),
             )
-            self._conn.commit()
             tid = int(cur.lastrowid or 0)
         return {
             "id": tid,
@@ -258,7 +343,7 @@ class ControlPlaneStore:
         if not plaintext:
             return None
         th = _sha256(plaintext)
-        with self._lock:
+        with self.transaction():
             row = self._conn.execute(
                 "SELECT id, name, role, created_by FROM api_tokens WHERE token_hash=?",
                 (th,),
@@ -269,7 +354,6 @@ class ControlPlaneStore:
                 "UPDATE api_tokens SET last_used_at=? WHERE id=?",
                 (time.time(), row["id"]),
             )
-            self._conn.commit()
             return dict(row)
 
     def list_api_tokens(self) -> list[dict[str, Any]]:
@@ -281,9 +365,8 @@ class ControlPlaneStore:
             return [dict(r) for r in rows]
 
     def delete_api_token(self, token_id: int) -> bool:
-        with self._lock:
+        with self.transaction():
             cur = self._conn.execute("DELETE FROM api_tokens WHERE id=?", (token_id,))
-            self._conn.commit()
             return cur.rowcount > 0
 
     # ------------------------------------------------------------------
@@ -295,12 +378,11 @@ class ControlPlaneStore:
     ) -> dict[str, Any]:
         ts = time.time()
         djson = json.dumps(details if details is not None else {}, separators=(",", ":"))
-        with self._lock:
+        with self.transaction():
             cur = self._conn.execute(
                 "INSERT INTO audit_log (ts, actor, role, action, target, details_json) VALUES (?, ?, ?, ?, ?, ?)",
                 (ts, actor, role, action, target, djson),
             )
-            self._conn.commit()
             aid = int(cur.lastrowid or 0)
         return {
             "id": aid,
@@ -339,7 +421,7 @@ class ControlPlaneStore:
     # ------------------------------------------------------------------
 
     def save_kv(self, key: str, value: Any) -> None:
-        with self._lock:
+        with self.transaction():
             self._conn.execute(
                 """
                 INSERT INTO kv_state (key, value_json, updated_at) VALUES (?, ?, ?)
@@ -347,7 +429,6 @@ class ControlPlaneStore:
                 """,
                 (key, json.dumps(value, separators=(",", ":")), time.time()),
             )
-            self._conn.commit()
 
     def load_kv(self, key: str, default: Any = None) -> Any:
         with self._lock:
@@ -356,12 +437,16 @@ class ControlPlaneStore:
                 return default
             return json.loads(row["value_json"])
 
+    def delete_kv(self, key: str) -> None:
+        with self.transaction():
+            self._conn.execute("DELETE FROM kv_state WHERE key=?", (key,))
+
     def create_snapshot(
         self, name: str, actor: str, state: dict[str, Any], note: str = ""
     ) -> dict[str, Any]:
         ts = time.time()
         rules_count = len(state.get("rules", []))
-        with self._lock:
+        with self.transaction():
             cur = self._conn.execute(
                 """
                 INSERT INTO snapshots (name, note, actor, created_at, rules_count, state_json)
@@ -369,7 +454,6 @@ class ControlPlaneStore:
                 """,
                 (name, note, actor, ts, rules_count, json.dumps(state, separators=(",", ":"))),
             )
-            self._conn.commit()
             sid = int(cur.lastrowid or 0)
         return {
             "id": sid,
@@ -400,9 +484,8 @@ class ControlPlaneStore:
             return d
 
     def delete_snapshot(self, snap_id: int) -> bool:
-        with self._lock:
+        with self.transaction():
             cur = self._conn.execute("DELETE FROM snapshots WHERE id=?", (snap_id,))
-            self._conn.commit()
             return cur.rowcount > 0
 
     # ------------------------------------------------------------------
@@ -410,25 +493,36 @@ class ControlPlaneStore:
     # ------------------------------------------------------------------
 
     def add_ipset_entry(self, set_name: str, prefix: str) -> None:
-        with self._lock:
+        with self.transaction():
             self._conn.execute(
                 "INSERT OR IGNORE INTO ipset_entries (set_name, prefix, added_at) VALUES (?, ?, ?)",
                 (set_name, prefix, time.time()),
             )
-            self._conn.commit()
 
     def del_ipset_entry(self, set_name: str, prefix: str) -> None:
-        with self._lock:
+        with self.transaction():
             self._conn.execute(
                 "DELETE FROM ipset_entries WHERE set_name=? AND prefix=?",
                 (set_name, prefix),
             )
-            self._conn.commit()
 
     def clear_ipset_entries(self, set_name: str) -> None:
-        with self._lock:
+        with self.transaction():
             self._conn.execute("DELETE FROM ipset_entries WHERE set_name=?", (set_name,))
-            self._conn.commit()
+
+    def replace_ipset_entries(self, set_name: str, prefixes: list[str]) -> None:
+        with self.transaction():
+            self._conn.execute("DELETE FROM ipset_entries WHERE set_name=?", (set_name,))
+            now = time.time()
+            self._conn.executemany(
+                "INSERT OR IGNORE INTO ipset_entries (set_name, prefix, added_at) VALUES (?, ?, ?)",
+                ((set_name, prefix, now) for prefix in prefixes),
+            )
+
+    def list_ipset_entry_sets(self) -> list[str]:
+        """The names of the sets which have entries here, in VPP or not."""
+        with self._lock:
+            return [r["set_name"] for r in self._conn.execute("SELECT DISTINCT set_name FROM ipset_entries")]
 
     def list_ipset_entries(self, set_name: str) -> list[str]:
         with self._lock:
@@ -464,7 +558,7 @@ class ControlPlaneStore:
             return d
 
     def upsert_feed(self, data: dict[str, Any]) -> dict[str, Any]:
-        with self._lock:
+        with self.transaction():
             cur = self._conn.execute(
                 """
                 INSERT INTO threat_feeds (name, url, ipset_name, is_ip6, interval_sec, enabled, inline_cidrs)
@@ -481,13 +575,12 @@ class ControlPlaneStore:
                     str(data["name"]).strip(),
                     str(data.get("url", "")).strip(),
                     str(data["ipset_name"]).strip(),
-                    1 if data.get("is_ip6") else 0,
+                    1 if _parse_bool(data.get("is_ip6", False), "is_ip6") else 0,
                     int(data.get("interval_sec", 3600)),
-                    1 if data.get("enabled", True) else 0,
+                    1 if _parse_bool(data.get("enabled", True), "enabled") else 0,
                     str(data.get("inline_cidrs", "")),
                 ),
             )
-            self._conn.commit()
             row = self._conn.execute(
                 "SELECT * FROM threat_feeds WHERE name=?", (str(data["name"]).strip(),)
             ).fetchone()
@@ -498,17 +591,15 @@ class ControlPlaneStore:
             return d
 
     def update_feed_sync(self, feed_id: int, status: str, count: int) -> None:
-        with self._lock:
+        with self.transaction():
             self._conn.execute(
                 "UPDATE threat_feeds SET last_sync_at=?, last_status=?, last_count=? WHERE id=?",
                 (time.time(), status, count, feed_id),
             )
-            self._conn.commit()
 
     def delete_feed(self, feed_id: int) -> bool:
-        with self._lock:
+        with self.transaction():
             cur = self._conn.execute("DELETE FROM threat_feeds WHERE id=?", (feed_id,))
-            self._conn.commit()
             return cur.rowcount > 0
 
     # ------------------------------------------------------------------
@@ -538,7 +629,14 @@ class ControlPlaneStore:
 
     def upsert_vip(self, data: dict[str, Any]) -> dict[str, Any]:
         now = time.time()
-        with self._lock:
+        try:
+            cidr = str(ipaddress.ip_network(str(data["cidr"]).strip(), strict=False))
+        except ValueError as exc:
+            raise ValidationError(f"Invalid VIP cidr {data['cidr']!r}") from exc
+        pps = _parse_threshold(data.get("pps_threshold", 50000), "pps_threshold")
+        bps = _parse_threshold(data.get("bps_threshold", 100000000), "bps_threshold")
+        drop_ratio = _parse_threshold(data.get("drop_ratio_threshold", 0.25), "drop_ratio_threshold", hi=1.0)
+        with self.transaction():
             self._conn.execute(
                 """
                 INSERT INTO vips (
@@ -561,21 +659,20 @@ class ControlPlaneStore:
                 """,
                 (
                     str(data["name"]).strip(),
-                    str(data["cidr"]).strip(),
+                    cidr,
                     str(data.get("description", "")).strip(),
-                    1 if data.get("auto_mitigate") else 0,
-                    float(data.get("pps_threshold", 50000)),
-                    float(data.get("bps_threshold", 100000000)),
-                    float(data.get("drop_ratio_threshold", 0.25)),
-                    1 if data.get("syn_cookie_on_attack", True) else 0,
-                    1 if data.get("dns_tc_on_attack", False) else 0,
-                    1 if data.get("udp_knock_on_attack", False) else 0,
-                    1 if data.get("bgp_divert_enabled", False) else 0,
+                    1 if _parse_bool(data.get("auto_mitigate", False), "auto_mitigate") else 0,
+                    pps,
+                    bps,
+                    drop_ratio,
+                    1 if _parse_bool(data.get("syn_cookie_on_attack", True), "syn_cookie_on_attack") else 0,
+                    1 if _parse_bool(data.get("dns_tc_on_attack", False), "dns_tc_on_attack") else 0,
+                    1 if _parse_bool(data.get("udp_knock_on_attack", False), "udp_knock_on_attack") else 0,
+                    1 if _parse_bool(data.get("bgp_divert_enabled", False), "bgp_divert_enabled") else 0,
                     str(data.get("status", "normal")),
                     now,
                 ),
             )
-            self._conn.commit()
             row = self._conn.execute(
                 "SELECT * FROM vips WHERE name=?", (str(data["name"]).strip(),)
             ).fetchone()
@@ -583,14 +680,12 @@ class ControlPlaneStore:
             return self.get_vip(int(row["id"]))  # type: ignore[return-value]
 
     def set_vip_status(self, vip_id: int, status: str) -> None:
-        with self._lock:
+        with self.transaction():
             self._conn.execute("UPDATE vips SET status=? WHERE id=?", (status, vip_id))
-            self._conn.commit()
 
     def delete_vip(self, vip_id: int) -> bool:
-        with self._lock:
+        with self.transaction():
             cur = self._conn.execute("DELETE FROM vips WHERE id=?", (vip_id,))
-            self._conn.commit()
             return cur.rowcount > 0
 
     def create_incident(
@@ -603,16 +698,18 @@ class ControlPlaneStore:
         peak_bps: float,
         mitigation_summary: str,
         auto_rule_indices: list[int] | None = None,
+        auto_scrub_modes: list[str] | None = None,
+        auto_rule_spec: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         now = time.time()
-        with self._lock:
+        with self.transaction():
             cur = self._conn.execute(
                 """
                 INSERT INTO incidents (
                     vip_id, vip_name, severity, status, trigger_metric, peak_pps, peak_bps,
-                    mitigation_summary, auto_rule_indices_json, started_at
+                    mitigation_summary, auto_rule_indices_json, auto_scrub_modes_json, auto_rule_spec_json, started_at
                 )
-                VALUES (?, ?, ?, 'active', ?, ?, ?, ?, ?, ?)
+                VALUES (?, ?, ?, 'active', ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     vip_id,
@@ -623,41 +720,60 @@ class ControlPlaneStore:
                     peak_bps,
                     mitigation_summary,
                     json.dumps(auto_rule_indices or []),
+                    json.dumps(auto_scrub_modes or []),
+                    json.dumps(auto_rule_spec) if auto_rule_spec is not None else None,
                     now,
                 ),
             )
-            self._conn.commit()
             iid = int(cur.lastrowid or 0)
             return self.get_incident(iid)  # type: ignore[return-value]
+
+    @staticmethod
+    def _row_to_incident(r: sqlite3.Row) -> dict[str, Any]:
+        d = dict(r)
+        d["auto_rule_indices"] = json.loads(d.pop("auto_rule_indices_json"))
+        d["auto_scrub_modes"] = json.loads(d.pop("auto_scrub_modes_json"))
+        spec_json = d.pop("auto_rule_spec_json")
+        d["auto_rule_spec"] = json.loads(spec_json) if spec_json is not None else None
+        return d
 
     def get_incident(self, incident_id: int) -> dict[str, Any] | None:
         with self._lock:
             r = self._conn.execute("SELECT * FROM incidents WHERE id=?", (incident_id,)).fetchone()
-            if not r:
-                return None
-            d = dict(r)
-            d["auto_rule_indices"] = json.loads(d.pop("auto_rule_indices_json"))
-            return d
+            return self._row_to_incident(r) if r else None
 
     def list_incidents(self, limit: int = 50) -> list[dict[str, Any]]:
         with self._lock:
             rows = self._conn.execute(
                 "SELECT * FROM incidents ORDER BY id DESC LIMIT ?", (max(1, min(limit, 200)),)
             ).fetchall()
-            out = []
-            for r in rows:
-                d = dict(r)
-                d["auto_rule_indices"] = json.loads(d.pop("auto_rule_indices_json"))
-                out.append(d)
-            return out
+            return [self._row_to_incident(r) for r in rows]
+
+    def list_active_incidents(self) -> list[dict[str, Any]]:
+        with self._lock:
+            rows = self._conn.execute("SELECT * FROM incidents WHERE status='active' ORDER BY id DESC").fetchall()
+            return [self._row_to_incident(r) for r in rows]
+
+    def update_incident_scrub_modes(self, incident_id: int, modes: list[str]) -> None:
+        with self.transaction():
+            self._conn.execute(
+                "UPDATE incidents SET auto_scrub_modes_json=? WHERE id=?",
+                (json.dumps(modes), incident_id),
+            )
+
+    def update_incident_rules(self, incident_id: int, indices: list[int], spec: dict[str, Any]) -> None:
+        with self.transaction():
+            self._conn.execute(
+                "UPDATE incidents SET auto_rule_indices_json=?, auto_rule_spec_json=? WHERE id=? AND status='active'",
+                (json.dumps(indices), json.dumps(spec), incident_id),
+            )
 
     def resolve_incident(self, incident_id: int) -> dict[str, Any] | None:
-        with self._lock:
+        with self.transaction():
             self._conn.execute(
                 "UPDATE incidents SET status='resolved', resolved_at=? WHERE id=?",
                 (time.time(), incident_id),
             )
-            self._conn.commit()
             return self.get_incident(incident_id)
 
     # ------------------------------------------------------------------
@@ -690,10 +806,21 @@ class ControlPlaneStore:
             # Strip legacy host:port format for IPv4
             raw_addr = raw_addr.split(":", 1)[0].strip()
         families = data.get("families")
-        if not isinstance(families, list) or not families:
-            families = ["ipv4-unicast", "ipv6-unicast", "ipv4-flowspec", "ipv6-flowspec"]
-        families = [str(f).strip() for f in families if str(f).strip()]
-        with self._lock:
+        if families is None or families == []:
+            families = list(AFI_SAFI_NAMES.values())
+        else:
+            # Same restriction as the live gobgp add_neighbor, but before the row is persisted.
+            if (not isinstance(families, list) or len(families) > len(AFI_SAFI_NAMES)
+                    or any(not isinstance(f, str) or f.strip() not in AFI_SAFI_NAMES.values() for f in families)):
+                raise ValidationError("families must be a list of supported address families")
+            families = [f.strip() for f in families]
+            if len(set(families)) != len(families):
+                raise ValidationError("families must not contain duplicates")
+        # 0 is the documented "no multihop" default; ASNs are 1..4294967295.
+        peer_asn = _parse_int(data.get("peer_asn", 65000), "peer_asn", 1, U32_MAX)
+        local_asn = _parse_int(data.get("local_asn", 65001), "local_asn", 1, U32_MAX)
+        multihop_ttl = _parse_int(data.get("ebgp_multihop_ttl", 0), "ebgp_multihop_ttl", 0, 255)
+        with self.transaction():
             self._conn.execute(
                 """
                 INSERT INTO bgp_peers (
@@ -714,32 +841,29 @@ class ControlPlaneStore:
                 (
                     str(data["name"]).strip(),
                     raw_addr,
-                    int(data.get("local_asn", 65001)),
-                    int(data.get("peer_asn", 65000)),
+                    local_asn,
+                    peer_asn,
                     str(data.get("next_hop", "192.0.2.1")).strip(),
                     str(data.get("community", "65001:666")).strip(),
-                    max(0, int(data.get("ebgp_multihop_ttl", 0))),
+                    multihop_ttl,
                     json.dumps(families),
-                    1 if data.get("enabled", True) else 0,
+                    1 if _parse_bool(data.get("enabled", True), "enabled") else 0,
                 ),
             )
-            self._conn.commit()
             r = self._conn.execute("SELECT * FROM bgp_peers WHERE name=?", (str(data["name"]).strip(),)).fetchone()
             assert r is not None
             return self._row_to_bgp_peer(r)
 
     def update_bgp_announced(self, peer_id: int, prefixes: list[str]) -> None:
-        with self._lock:
+        with self.transaction():
             self._conn.execute(
                 "UPDATE bgp_peers SET announced_prefixes_json=?, last_announced_at=? WHERE id=?",
                 (json.dumps(prefixes), time.time(), peer_id),
             )
-            self._conn.commit()
 
     def delete_bgp_peer(self, peer_id: int) -> bool:
-        with self._lock:
+        with self.transaction():
             cur = self._conn.execute("DELETE FROM bgp_peers WHERE id=?", (peer_id,))
-            self._conn.commit()
             return cur.rowcount > 0
 
     # ------------------------------------------------------------------
@@ -748,11 +872,14 @@ class ControlPlaneStore:
 
     @staticmethod
     def _row_to_flowspec_link(r: sqlite3.Row) -> dict[str, Any]:
+        spec = json.loads(r["spec_json"])
+        local_spec = spec.pop("local_spec", None)
         return {
             "rule_index": int(r["rule_index"]),
             "afi": str(r["afi"]),
             "nlri": str(r["nlri"]),
-            "spec": json.loads(r["spec_json"]),
+            "spec": spec,
+            "local_spec": local_spec if local_spec is not None else spec,
             "target_peer_ids": json.loads(r["target_peer_ids_json"]),
             "created_at": float(r["created_at"]),
         }
@@ -765,20 +892,23 @@ class ControlPlaneStore:
         afi: str = "ipv4-flowspec",
         nlri: str = "",
         target_peer_ids: list[int] | None = None,
+        ipsets: dict[str, str] | None = None,
     ) -> dict[str, Any]:
         now = time.time()
         t_ids = sorted({int(i) for i in (target_peer_ids or []) if int(i) > 0})
-        with self._lock:
+        with self.transaction():
             self._conn.execute(
                 """
-                INSERT INTO flowspec_rule_links (rule_index, afi, nlri, spec_json, target_peer_ids_json, created_at)
-                VALUES (?, ?, ?, ?, ?, ?)
+                INSERT INTO flowspec_rule_links
+                    (rule_index, afi, nlri, spec_json, target_peer_ids_json, created_at, rule_spec_json)
+                VALUES (?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(rule_index) DO UPDATE SET
                     afi=excluded.afi,
                     nlri=excluded.nlri,
                     spec_json=excluded.spec_json,
                     target_peer_ids_json=excluded.target_peer_ids_json,
-                    created_at=excluded.created_at
+                    created_at=excluded.created_at,
+                    rule_spec_json=excluded.rule_spec_json
                 """,
                 (
                     int(rule_index),
@@ -787,14 +917,15 @@ class ControlPlaneStore:
                     json.dumps(spec, separators=(",", ":")),
                     json.dumps(t_ids),
                     now,
+                    _rule_spec_json(spec, ipsets, now),
                 ),
             )
-            self._conn.commit()
         return {
             "rule_index": int(rule_index),
             "afi": afi,
             "nlri": nlri,
             "spec": spec,
+            "local_spec": spec,
             "target_peer_ids": t_ids,
             "created_at": now,
         }
@@ -812,53 +943,110 @@ class ControlPlaneStore:
             return {int(r["rule_index"]): self._row_to_flowspec_link(r) for r in rows}
 
     def unlink_flowspec_rule(self, rule_index: int) -> dict[str, Any] | None:
-        with self._lock:
+        with self.transaction():
             existing = self.get_flowspec_link(rule_index)
             if existing is not None:
                 self._conn.execute("DELETE FROM flowspec_rule_links WHERE rule_index=?", (int(rule_index),))
-                self._conn.commit()
             return existing
 
     def clear_flowspec_links(self) -> list[dict[str, Any]]:
-        with self._lock:
+        with self.transaction():
             rows = self._conn.execute("SELECT * FROM flowspec_rule_links").fetchall()
             links = [self._row_to_flowspec_link(r) for r in rows]
             if links:
                 self._conn.execute("DELETE FROM flowspec_rule_links")
-                self._conn.commit()
             return links
 
-    def remap_flowspec_rules(self, remapped: dict[int, int]) -> None:
-        """Update stored rule_index keys when VPP hitlessly re-indexes moved/edited rules."""
+    def remap_flowspec_rules(
+        self,
+        remapped: dict[int, int],
+        *,
+        before: dict[int, RuleRecord],
+        after: dict[int, RuleRecord],
+        updated_spec: RuleSpec | None = None,
+        ipsets: dict[str, str] | None = None,
+    ) -> None:
+        """Track hitless moves without adopting a replacement at a stale index."""
         if not remapped:
             return
-        with self._lock:
+        with self.transaction():
             to_reinsert: list[tuple[int, dict[str, Any]]] = []
+            linked = {row["rule_index"]: row for row in self.list_linked_rules("flowspec_rule_links")}
             for old_idx, new_idx in remapped.items():
-                if old_idx == new_idx:
-                    continue
                 existing = self.get_flowspec_link(old_idx)
-                if existing is not None:
-                    self._conn.execute("DELETE FROM flowspec_rule_links WHERE rule_index=?", (int(old_idx),))
-                    to_reinsert.append((int(new_idx), existing))
+                if existing is None:
+                    continue
+                old, new = before.get(old_idx), after.get(new_idx)
+                if old is None or new is None:
+                    continue
+                try:
+                    spec = RuleSpec.from_dict(existing["local_spec"])
+                    current = RuleSpec.from_dict(linked[old_idx]["rule"])
+                except ValidationError:
+                    continue
+                if not old.matches_spec(current):
+                    continue
+                moved = updated_spec if updated_spec is not None else replace(current, order=new.order)
+                if old.matches_spec(spec) and moved.match == spec.match and new.matches_spec(moved):
+                    # Local edits must not change what we withdraw from GoBGP.
+                    existing["local_spec"] = moved.to_dict()
+                existing["rule_spec_json"] = _rule_spec_json(
+                    moved.to_dict(), linked[old_idx]["ipsets"] if ipsets is None else ipsets, existing["created_at"])
+                self._conn.execute("DELETE FROM flowspec_rule_links WHERE rule_index=?", (int(old_idx),))
+                to_reinsert.append((int(new_idx), existing))
             for new_idx, link in to_reinsert:
                 self._conn.execute(
                     """
                     INSERT OR REPLACE INTO flowspec_rule_links
-                        (rule_index, afi, nlri, spec_json, target_peer_ids_json, created_at)
-                    VALUES (?, ?, ?, ?, ?, ?)
+                        (rule_index, afi, nlri, spec_json, target_peer_ids_json, created_at, rule_spec_json)
+                    VALUES (?, ?, ?, ?, ?, ?, ?)
                     """,
                     (
                         new_idx,
                         link["afi"],
                         link["nlri"],
-                        json.dumps(link["spec"], separators=(",", ":")),
+                        json.dumps({**link["spec"], "local_spec": link["local_spec"]}, separators=(",", ":")),
                         json.dumps(link["target_peer_ids"]),
                         link["created_at"],
+                        link["rule_spec_json"],
                     ),
                 )
-            if to_reinsert:
-                self._conn.commit()
+
+    def list_linked_rules(self, table: str) -> list[dict[str, Any]]:
+        """Each row's index and the rule it was made for, newest row first.
+
+        ``rule`` is None for offload requests of releases which did not save it.
+        """
+        stamp = _RULE_TABLES[table]
+        with self._lock:
+            rows = self._conn.execute(f"SELECT * FROM {table} ORDER BY {stamp} DESC").fetchall()
+        out = []
+        for r in map(dict, rows):
+            saved = json.loads(r["rule_spec_json"] or "{}")
+            # The previous release can rewrite a row without touching this column.
+            if saved.get("at") != r[stamp]:
+                saved = {}
+                if "spec_json" in r:
+                    spec = json.loads(r["spec_json"])
+                    saved = {"rule": spec.get("local_spec") or spec}
+            out.append({"rule_index": r["rule_index"], "rule": saved.get("rule"),
+                        "ipsets": saved.get("ipsets", {}), "cli_cmd": r.get("cli_cmd")})
+        return out
+
+    def move_linked_rules(
+        self, table: str, moves: dict[int, tuple[int, dict[str, Any] | None, dict[str, str]]]
+    ) -> None:
+        """Give rows (by index) another index, rule and IP set names."""
+        stamp = _RULE_TABLES[table]
+        with self.transaction():
+            rows = [(dict(self._conn.execute(f"SELECT * FROM {table} WHERE rule_index=?", (old,)).fetchone()), move)
+                    for old, move in moves.items()]
+            self._conn.executemany(f"DELETE FROM {table} WHERE rule_index=?", [(old,) for old in moves])
+            for row, (index, rule, ipsets) in rows:
+                row["rule_index"] = index
+                row["rule_spec_json"] = _rule_spec_json(rule, ipsets, row[stamp]) if rule is not None else None
+                self._conn.execute(
+                    f"INSERT INTO {table} ({', '.join(row)}) VALUES ({', '.join('?' * len(row))})", list(row.values()))
 
     # ------------------------------------------------------------------
     # Multi-Node Cluster Registry
@@ -882,7 +1070,7 @@ class ControlPlaneStore:
             return [dict(r) for r in rows]
 
     def upsert_cluster_node(self, data: dict[str, Any]) -> dict[str, Any]:
-        with self._lock:
+        with self.transaction():
             self._conn.execute(
                 """
                 INSERT INTO cluster_nodes (name, url, api_token, role, enabled)
@@ -898,10 +1086,9 @@ class ControlPlaneStore:
                     str(data["url"]).strip().rstrip("/"),
                     str(data.get("api_token", "")).strip(),
                     str(data.get("role", "edge")).strip(),
-                    1 if data.get("enabled", True) else 0,
+                    1 if _parse_bool(data.get("enabled", True), "enabled") else 0,
                 ),
             )
-            self._conn.commit()
             r = self._conn.execute("SELECT * FROM cluster_nodes WHERE name=?", (str(data["name"]).strip(),)).fetchone()
             assert r is not None
             d = dict(r)
@@ -911,17 +1098,15 @@ class ControlPlaneStore:
             return d
 
     def update_cluster_node_status(self, node_id: int, status: str) -> None:
-        with self._lock:
+        with self.transaction():
             self._conn.execute(
                 "UPDATE cluster_nodes SET last_sync_at=?, last_status=? WHERE id=?",
                 (time.time(), status, node_id),
             )
-            self._conn.commit()
 
     def delete_cluster_node(self, node_id: int) -> bool:
-        with self._lock:
+        with self.transaction():
             cur = self._conn.execute("DELETE FROM cluster_nodes WHERE id=?", (node_id,))
-            self._conn.commit()
             return cur.rowcount > 0
 
     # ------------------------------------------------------------------
@@ -931,40 +1116,42 @@ class ControlPlaneStore:
     def list_hw_offloads(self) -> list[dict[str, Any]]:
         with self._lock:
             rows = self._conn.execute("SELECT * FROM hw_offload_rules ORDER BY rule_index ASC").fetchall()
-            return [dict(r) for r in rows]
+            # Legacy rows recorded intent, not a programmed flow or verified driver.
+            return [{k: v for k, v in dict(r, status="requested", nic_driver=None).items() if k != "rule_spec_json"}
+                    for r in rows]
 
     def set_hw_offload(
-        self, rule_index: int, sw_if_index: int, nic_driver: str, mode: str, status: str, cli_cmd: str
+        self, rule_index: int, sw_if_index: int, cli_cmd: str, rule: RuleSpec | None = None
     ) -> dict[str, Any]:
         now = time.time()
-        with self._lock:
+        with self.transaction():
             self._conn.execute(
                 """
-                INSERT INTO hw_offload_rules (rule_index, sw_if_index, nic_driver, mode, status, cli_cmd, updated_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?)
+                INSERT INTO hw_offload_rules
+                    (rule_index, sw_if_index, nic_driver, mode, status, cli_cmd, updated_at, rule_spec_json)
+                VALUES (?, ?, '', 'rte_flow', 'requested', ?, ?, ?)
                 ON CONFLICT(rule_index) DO UPDATE SET
                     sw_if_index=excluded.sw_if_index,
                     nic_driver=excluded.nic_driver,
                     mode=excluded.mode,
                     status=excluded.status,
                     cli_cmd=excluded.cli_cmd,
-                    updated_at=excluded.updated_at
+                    updated_at=excluded.updated_at,
+                    rule_spec_json=excluded.rule_spec_json
                 """,
-                (rule_index, sw_if_index, nic_driver, mode, status, cli_cmd, now),
+                (rule_index, sw_if_index, cli_cmd, now, _rule_spec_json(rule.to_dict(), None, now) if rule else None),
             )
-            self._conn.commit()
             return {
                 "rule_index": rule_index,
                 "sw_if_index": sw_if_index,
-                "nic_driver": nic_driver,
-                "mode": mode,
-                "status": status,
+                "nic_driver": None,
+                "mode": "rte_flow",
+                "status": "requested",
                 "cli_cmd": cli_cmd,
                 "updated_at": now,
             }
 
     def remove_hw_offload(self, rule_index: int) -> bool:
-        with self._lock:
+        with self.transaction():
             cur = self._conn.execute("DELETE FROM hw_offload_rules WHERE rule_index=?", (rule_index,))
-            self._conn.commit()
             return cur.rowcount > 0

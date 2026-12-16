@@ -773,6 +773,7 @@
   color: var(--ink-600);
   margin-top: 3px;
 }
+.timetable .col-cli { min-width: 280px; }
 .timetable .col-cli code {
   display: block;
   font-size: 0.78rem;

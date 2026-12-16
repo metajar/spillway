@@ -5,15 +5,36 @@ from __future__ import annotations
 
 import argparse
 import os
+import secrets
 import signal
 import socket
 import sys
+import threading
+import time
+from typing import Any
 
-from .auth import AuthManager, hash_password
-from .backend import FastACLBackend, MockBackend, VPPBackend
+from .auth import AuthManager, hash_password, verify_password
+from .backend import BackendError, FastACLBackend, MockBackend, RecoveryRequiredError, VPPBackend
 from .gobgp import GoBGPClient, GoBGPError, MockGoBGPClient
-from .server import FastACLWebServer
+from .intelligence import apply_desired_state, export_desired_state
+from .server import (
+    NODE_STATE_INTERVAL,
+    OPEN_CHOICE_KEY,
+    FastACLWebServer,
+    apply_node_state,
+    find_unapplied,
+    flush_quarantine,
+    flush_unreadable,
+    keep_unreadable,
+    load_unreadable,
+    quarantine_rules,
+    record_kept_live,
+    retry_quarantine,
+)
 from .storage import ControlPlaneStore
+
+VPP_CONNECT_ATTEMPTS = 30
+VPP_CONNECT_RETRY_DELAY = 1.0
 
 
 def _detect_lan_ip() -> str | None:
@@ -26,6 +47,97 @@ def _detect_lan_ip() -> str | None:
     except OSError:
         pass
     return None
+
+
+def _parse_automation_interval(value: str) -> float:
+    interval = float(value)
+    if not 0 <= interval <= threading.TIMEOUT_MAX:
+        raise argparse.ArgumentTypeError("automation interval must be a non-negative number of seconds")
+    return interval
+
+
+def _connect_vpp_backend(api_socket: str, api_json: str | None) -> VPPBackend:
+    """Connect to the VPP API socket, retrying briefly while VPP is still starting.
+
+    VPP and the Web UI are often started together; the API socket only appears
+    once the daemon is ready. Permanent errors (missing vpp_papi) raise at once.
+    """
+    for attempt in range(1, VPP_CONNECT_ATTEMPTS + 1):
+        try:
+            return VPPBackend(api_socket=api_socket, api_json=api_json)
+        except RecoveryRequiredError:
+            if attempt >= VPP_CONNECT_ATTEMPTS:
+                raise
+            print(
+                f"VPP API socket {api_socket!r} not ready "
+                f"(attempt {attempt}/{VPP_CONNECT_ATTEMPTS}); retrying...",
+                file=sys.stderr,
+                flush=True,
+            )
+            time.sleep(VPP_CONNECT_RETRY_DELAY)
+    raise AssertionError("unreachable")
+
+
+def _restore_saved_state(backend: FastACLBackend, store: ControlPlaneStore) -> dict[str, Any] | None:
+    """Reconcile the persisted desired state into the backend at startup.
+
+    Runs whenever saved state exists, not only when VPP is empty: reconcile
+    removes drift and orphan rules while leaving matching rules (counters and
+    indices included) untouched, and mirrors the snapshot's IP set entries
+    into the store. As in recovery, rules that cannot be installed are
+    quarantined, and a state that cannot be applied at all is kept aside.
+    Never raises: a failure is reported on stderr, so the server still comes up
+    and stays fixable; a transport failure leaves the backend fenced.
+    """
+    saved = store.load_kv("desired_state")
+    result = None
+    rejected: list[dict[str, Any]] = []
+    if saved:
+        try:
+            result = apply_desired_state(saved, backend, store, rejected=rejected)
+            record_kept_live(store, result)
+        except Exception as exc:
+            print(
+                f"WARNING: startup reconcile of saved desired state failed "
+                f"({type(exc).__name__}: {exc}); saved state is not applied",
+                file=sys.stderr,
+                flush=True,
+            )
+            if not isinstance(exc, RecoveryRequiredError):
+                # Kept before a mutation can persist the live state over it.
+                keep_unreadable(store, saved, f"{type(exc).__name__}: {exc}")
+            return None
+
+    def persist() -> bool:
+        flush_quarantine(store)  # the saved state may be the only copy of a rejected rule
+        flush_unreadable(store)
+        store.save_kv("desired_state", export_desired_state(backend, store))
+        return True
+
+    try:
+        quarantine_rules(store, rejected)
+        retry_quarantine(backend, store, persist)
+        if rejected:
+            persist()  # a saved state still listing them would bring back a discarded rule
+        if saved:
+            store.delete_kv(OPEN_CHOICE_KEY)
+    except Exception as exc:
+        print(f"WARNING: quarantine of rejected rules failed ({type(exc).__name__}: {exc})",
+              file=sys.stderr, flush=True)
+    return result
+
+
+def _describe_unapplied(unapplied: dict[str, Any]) -> str:
+    if unapplied["error"]:
+        what = f"could not be compared with VPP ({unapplied['error']})"
+    else:
+        parts = {"rules": "rules", "ipsets": "IP sets", "scrub": "scrub settings",
+                 "interfaces": "interface toggles", "engine_switches": "engine switches"}
+        what = "is not in VPP (" + ", ".join(f"{label}: {unapplied[k]}" for k, label in parts.items() if unapplied[k]) + ")"
+    held = (" Until then, rule, IP set and scrub changes are not saved."
+            if unapplied["error"] or any(unapplied[k] for k in ("rules", "ipsets", "scrub")) else "")
+    return (f"the saved state {what}, and --auto-restore is off. Apply it (POST /api/persistence/restore) or keep "
+            f"what VPP has (POST /api/persistence/save); the panel in the web UI offers both.{held}")
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -83,7 +195,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument(
         "--secret",
         default=os.environ.get("FASTACL_UI_SECRET"),
-        help="Session signing secret (random per startup if omitted)",
+        help="Session signing secret (random per startup if omitted; sessions expire on restart)",
     )
     p.add_argument(
         "--secure-cookies",
@@ -102,10 +214,16 @@ def build_parser() -> argparse.ArgumentParser:
         help="SQLite database path for persistence, snapshots, audit log & RBAC (in-memory if omitted)",
     )
     p.add_argument(
+        "--automation-interval",
+        type=_parse_automation_interval,
+        default=os.environ.get("FASTACL_UI_AUTOMATION_INTERVAL", "10"),
+        help="Seconds between automation cycles (default: 10 or $FASTACL_UI_AUTOMATION_INTERVAL; 0 disables)",
+    )
+    p.add_argument(
         "--auto-restore",
         action="store_true",
         default=os.environ.get("FASTACL_UI_AUTO_RESTORE", "").lower() in ("1", "true", "yes"),
-        help="On startup, restore saved rules/ipsets/scrub config from --db-path into VPP if empty",
+        help="On startup, reconcile saved rules/ipsets/scrub config from --db-path into VPP whenever saved state exists",
     )
     p.add_argument(
         "--gobgp-mode",
@@ -164,12 +282,26 @@ def main(argv: list[str] | None = None) -> int:
 
     password = args.password
     password_hash = args.password_hash
-    used_default_password = False
-    if password is None and password_hash is None:
-        password = "fastacl"
-        used_default_password = True
-
     store = ControlPlaneStore(args.db_path or ":memory:")
+    existing = store.get_user(args.user)
+    legacy_default = not args.demo and existing is not None and verify_password("fastacl", existing["password_hash"])
+    generated_password = False
+    used_demo_password = False
+    if password is None and password_hash is None:
+        if existing is not None and not legacy_default:
+            password_hash = existing["password_hash"]
+        elif args.demo:
+            password = "fastacl"
+            used_demo_password = True
+        else:
+            password = secrets.token_urlsafe(24)
+            generated_password = True
+    if legacy_default:
+        # Migrate installs which persisted the old default without changing their role.
+        if password_hash is None and password:
+            password_hash = hash_password(password)
+        if password_hash is not None and not verify_password("fastacl", password_hash):
+            store.upsert_user(args.user, password_hash, role=existing["role"])
     if args.demo:
         # Seed realistic VIP, BGP peer, and threat feed in demo mode
         store.upsert_vip(
@@ -225,15 +357,27 @@ def main(argv: list[str] | None = None) -> int:
         store=store,
     )
 
+    if generated_password:
+        print(f"WARNING: Generated admin password: {password}", file=sys.stderr, flush=True)
+    if used_demo_password:
+        print("WARNING: Demo login password is 'fastacl'. Do not expose demo mode to a network.",
+              file=sys.stderr, flush=True)
+
+    started_at = time.time()
     backend: FastACLBackend
+    pending: dict[str, dict[str, str | None]] | None = None
+    unapplied_state: dict[str, Any] | None = None
     if args.backend == "mock":
         backend = MockBackend(demo=args.demo, simulate_traffic=args.demo)
     else:
-        backend = VPPBackend(api_socket=args.api_socket, api_json=args.api_json)
-        if args.auto_restore and len(backend.list_rules()) == 0:
-            saved = store.load_kv("desired_state")
-            if saved:
-                backend.restore_state(saved)
+        backend = _connect_vpp_backend(args.api_socket, args.api_json)
+        if args.auto_restore:
+            _restore_saved_state(backend, store)
+            # Interface and engine toggles are node-local, so not part of
+            # desired_state; without them restored rules sit on no interface.
+            pending = apply_node_state(backend, store)
+        else:
+            unapplied_state = find_unapplied(backend, store)
 
     gobgp_mode = "managed" if args.gobgp_managed else args.gobgp_mode
     if gobgp_mode == "auto":
@@ -290,12 +434,32 @@ def main(argv: list[str] | None = None) -> int:
         store=store,
         gobgp=gobgp,
         secure_cookies=args.secure_cookies,
+        automation_interval=args.automation_interval,
+        node_state_interval=NODE_STATE_INTERVAL,
+        unapplied_state=unapplied_state,
     )
+    if pending is not None:
+        server.keep_node_state(pending)
+    else:
+        try:
+            # The mock starts empty every time and has no traffic to filter: nothing to report.
+            server.keep_live_toggles(report=args.backend != "mock")
+            if server.unapplied():
+                server.compare_ipsets()
+        except BackendError as exc:
+            print(f"Saved interface toggles are not kept applied: {exc}", file=sys.stderr, flush=True)
+        unapplied = server.unapplied()
+        if unapplied:
+            print(f"WARNING: {_describe_unapplied(unapplied)}", file=sys.stderr, flush=True)
     server.access_log = args.access_log  # type: ignore[attr-defined]
+    unreadable = load_unreadable(store)
+    if unreadable and unreadable["at"] >= started_at:
+        server.startup_restore_failed(unreadable["error"])
 
     def _handle_sig(_signum: int, _frame: object) -> None:
         print("\nShutting down Spillway Web UI...", file=sys.stderr)
-        server.shutdown()
+        # BaseServer.shutdown() must run outside the serve_forever() thread.
+        threading.Thread(target=server.shutdown, daemon=True).start()
 
     signal.signal(signal.SIGINT, _handle_sig)
     signal.signal(signal.SIGTERM, _handle_sig)
@@ -311,14 +475,6 @@ def main(argv: list[str] | None = None) -> int:
         if lan_ip:
             print(f"  Network URL: http://{lan_ip}:{args.port}", flush=True)
         print(f"  Local URL:   http://127.0.0.1:{args.port}", flush=True)
-    if used_default_password:
-        print(
-            "WARNING: Using default password 'fastacl'. Set FASTACL_UI_PASS or "
-            "FASTACL_UI_PASS_HASH (or pass --password) before exposing on a network.",
-            file=sys.stderr,
-            flush=True,
-        )
-
     try:
         server.serve_forever()
     finally:

@@ -7,8 +7,8 @@
   <meta name="description" content="Operate Spillway with live GoBGP v4.12.0 unicast diversion and RFC 8955/8956 FlowSpec, autonomous per-VIP anomaly mitigation, snapshots &amp; rollback, multi-node cluster fleet sync, RBAC, audit logging, and Prometheus metrics.">
   <link rel="icon" type="image/svg+xml" href="../favicon.svg">
   <link rel="stylesheet" href="../assets/css/tokens.css">
-  <link rel="stylesheet" href="../assets/css/site.css">
-  <link rel="stylesheet" href="../assets/css/docs.css">
+  <link rel="stylesheet" href="../assets/css/site.css?v=1.0">
+  <link rel="stylesheet" href="../assets/css/docs.css?v=1.0">
 </head>
 <body>
   <a class="skip-link" href="#main-content">Skip to main content</a>
@@ -74,7 +74,7 @@
         <div class="docs-nav-title">Automation &amp; Reference</div>
         <ul class="docs-nav-list">
           <li><a href="gobgp-and-automation.html" aria-current="page"><span class="nav-code">06</span> GoBGP, VIPs &amp; Fleet</a></li>
-          <li><a href="reference.html"><span class="nav-code">07</span> CLI, API &amp; 100G Tuning</a></li>
+          <li><a href="reference.html"><span class="nav-code">07</span> CLI, API &amp; Tuning</a></li>
         </ul>
       </div>
     </aside>
@@ -102,27 +102,35 @@
         <h2 id="gobgp-modes">Live GoBGP Integration Modes</h2>
         <p>Spillway integrates directly with <strong>GoBGP v4.12.0</strong> over gRPC (default <code>127.0.0.1:50051</code>) and supports four startup modes via <code>--gobgp-mode</code> (or <code>FASTACL_GOBGP_MODE</code>):</p>
         <ul>
-          <li><code>managed</code> (<code>--gobgp-managed</code>): Spillway spawns and supervises its own local <code>gobgpd</code> process using <code>--gobgp-asn</code>, <code>--gobgp-router-id</code>, and <code>--gobgp-listen-port</code> (179 when root).</li>
+          <li><code>managed</code> (<code>--gobgp-managed</code>): Spillway starts its own local <code>gobgpd</code> process and stops it on exit, but does not restart it if it crashes. It uses <code>--gobgp-asn</code>, <code>--gobgp-router-id</code>, and <code>--gobgp-listen-port</code> (179 when root).</li>
           <li><code>live</code>: Connects to an already-running <code>gobgpd</code> daemon (used by the all-in-one Docker image entrypoint or an external route server).</li>
           <li><code>mock</code>: In-memory GoBGP simulator for lab/demo testing without TCP/179 peers.</li>
           <li><code>auto</code> (default): Uses <code>mock</code> with <code>--backend mock</code> and <code>live</code> with <code>--backend vpp</code>.</li>
         </ul>
 
-        <p>On startup, Spillway automatically reconciles all saved BGP neighbors and per-peer export policies from SQLite into GoBGP.</p>
+        <p>On startup, Spillway automatically reconciles all saved BGP neighbors and per-peer export policies from SQLite into GoBGP. It does not announce your manual diversions and FlowSpec routes again: after a restart of <code>gobgpd</code>, check <code>GET /api/bgp/status</code> and announce them once more. Diversions of open incidents are retried in each automation cycle.</p>
 
         <h2 id="vip-automation">Protected VIP Profiles &amp; Autonomous Incident Response</h2>
+        <p>When started with <code>python3 -m webui</code>, Spillway runs a background automation cycle that evaluates VIP anomalies and refreshes <a href="flowspec-and-rules.html#ipsets-feeds">enabled threat feeds when due</a>. The default interval is 10 seconds. Set <code>--automation-interval SECONDS</code> or use <code>FASTACL_UI_AUTOMATION_INTERVAL</code> as the default for that flag; <code>0</code> disables both scheduled tasks. You can still evaluate anomalies manually via <code>POST /api/anomaly/evaluate</code>.</p>
         <p>In the <strong>VIPs &amp; BGP</strong> tab, define a profile for each critical customer prefix or ingress VIP (for example <code>198.51.100.10/32</code>) with three independent anomaly thresholds:</p>
         <ul>
           <li><strong>PPS Threshold</strong> (e.g. <code>250,000 pps</code>)</li>
           <li><strong>L1 BPS Threshold</strong> (e.g. <code>2,000,000,000 bps</code>)</li>
           <li><strong>Drop Ratio Threshold</strong> (e.g. <code>0.30</code>: 30% dropped share)</li>
         </ul>
-        <p>When a VIP crosses its threshold, Spillway logs an active entry in the <strong>DDoS Incident Timeline</strong> and executes the profile's chosen automated actions: enabling <strong>SYN Cookies</strong>, <strong>DNS TC=1</strong>, or <strong>UDP Knock</strong>, installing a TTL-scoped per-source policer, and/or announcing a <strong>GoBGP unicast diversion route</strong> (<code>/32</code> with configured next-hop and community) to selected peers. When the flood ends, clicking <strong>Resolve &amp; Withdraw</strong> tears down every auto-installed rule and withdraws the BGP announcement cleanly in one atomic step.</p>
+        <p>The drop ratio is the share of current packets that Spillway drops, not a total since start. Rates cover the time since the counters were last read, so with the scheduler off an evaluation can average over a long period. Traffic matched by rules that can only concern other prefixes is left out. The ratio counts only while the remaining traffic is at least 500 pps, the automatic policer's own per-source limit. A VIP with no rule for its prefix is measured by the rest of the box's traffic.</p>
+        <p>As soon as the destination prefix of any rule overlaps the VIP's prefix, the VIP's pps and bps are only the sum of such rules' rates. Each packet counts for the first rule it matches, so a flood that none of them matches first, for example to another port, is missing from both and can open an incident only through the drop ratio. A <code>permit</code> rule for the whole VIP prefix, ordered behind all other rules, counts what no earlier rule matched. Active scrubbing (SYN Cookies, DNS TC=1, UDP Knock) only handles packets that match no rule, so such a rule turns it off for the traffic it matches.</p>
+        <p>When a VIP crosses its threshold, Spillway logs an active entry in the <strong>DDoS Incident Timeline</strong> and executes the profile's chosen automated actions: enabling <strong>SYN Cookies</strong>, <strong>DNS TC=1</strong>, or <strong>UDP Knock</strong>, installing a TTL-scoped per-source policer, and/or announcing a <strong>GoBGP unicast diversion route</strong> (<code>/32</code> with configured next-hop and community) to selected peers.</p>
+        <p><strong>With many rules, mitigation is slow.</strong> With 1,000 rules and 50 VIPs attacked at once, the first policer was live after 2 seconds and the last after 70. With 10,000 rules the last took about 590 seconds. See <a href="reference.html#known-limits">Known limits</a>.</p>
+        <p><strong>Your rules win over the automatic policer.</strong> The policer limits each source to 500 pps of UDP and forwards the rest, and only the first matching rule applies. Spillway therefore places it at order 15, or directly after the last rule that could restrict UDP to the VIP: any drop, police or redirect rule and any permit with a per-source limit, but not shadow rules. If no order is left after that rule, no policer is added and the incident says so. A rule you add behind the policer during an incident takes effect for the traffic the policer forwards at the next evaluation, when the policer moves behind it. With the scheduler off, that is only when you run an evaluation yourself. Snapshots, rule exports and cluster sync leave out the policers of open incidents. Restoring a snapshot keeps them, behind the restored rules.</p>
+        <p>While an automatic policer is installed, the UDP it matches does not reach DNS TC=1 and UDP Knock. If you set its TTL above 900 s, remove the TTL, or change its match or action, it becomes your rule: resolving the incident leaves it installed, and it ends only with its own TTL, if it has one. Snapshots and cluster states saved by earlier releases can contain automatic policers. When you apply one, every rule identical to an automatic policer (with a TTL of up to 900 s) is left out and named in the answer under <code>skipped_policers</code>. Rule export, snapshot creation and cluster sync can answer <code>502</code> (<code>500</code> with an API token) if rules were just re-added, for example by a restore or a rolled-back change, and the database cannot be written; try again once it can.</p>
+        <p>Once the flood ends, click <strong>Resolve &amp; Withdraw</strong> to remove the incident's rules that are still installed, withdraw its BGP diversion, and turn off the scrub modes the incident enabled. Modes already on before auto-mitigation are not attributed to that incident. If another active incident still needs an incident-enabled mode, it stays on and the other incident takes ownership.</p>
+        <p><code>GET /api/incidents</code> lists the recorded <code>auto_scrub_modes</code>; <code>POST /api/incidents/:id/resolve</code> returns <code>reverted_scrub</code> and <code>kept_scrub</code>. The scheduler does not resolve incidents for you. If you resolve one while traffic is still over threshold, a later cycle can open a new incident. Deleting a VIP resolves its active incidents first.</p>
 
         <figure class="doc-figure">
-          <img src="../assets/screenshots/webui-vips-bgp.png" alt="Spillway Protected VIPs, active DDoS Incident Timeline, and live GoBGP Daemon Status" width="1600" height="960" data-zoom-img>
+          <img src="../assets/screenshots/webui-vips-bgp.png?v=1.0" alt="Spillway Protected VIPs, active DDoS Incident Timeline, and live GoBGP Daemon Status" width="1600" height="960" data-zoom-img>
           <figcaption>
-            <span>Active DDoS incident on <code>edge-https-vip</code> showing auto-applied SYN Cookie, per-source policer, GoBGP diversion route (<code>65001:666</code>), 1-click Resolve &amp; Withdraw, and live GoBGP daemon status.</span>
+            <span>Active DDoS incident on <code>edge-https-vip</code> showing the automatic per-source policer, 1-click Resolve &amp; Withdraw, and GoBGP daemon status with the diversion route in the unicast RIB. SYN cookies were already on in this simulator.</span>
             <span class="stamp stamp-navy">Click to zoom</span>
           </figcaption>
         </figure>
@@ -130,28 +138,56 @@
         <h2 id="bgp-flowspec">Bidirectional BGP FlowSpec (RFC 8955 / 8956)</h2>
         <p>Spillway acts as both a <strong>FlowSpec publisher</strong> and a <strong>FlowSpec consumer</strong>:</p>
         <ul>
-          <li><strong>Announce Upstream:</strong> Use the visual GoBGP FlowSpec Rule Builder (with quick presets for DNS Amp, NTP Monlist, TCP SYN Flood, CLDAP, and Memcached) to push RFC 8955/8956 <code>Discard</code>, <code>Rate-Limit</code>, or <code>Mark DSCP</code> routes to specific GoBGP peers, optionally enforcing the exact same rule locally in VPP at the same time.</li>
+          <li><strong>Announce Upstream:</strong> Use the visual GoBGP FlowSpec Rule Builder (with quick presets for DNS Amp, NTP Monlist, TCP SYN Flood, CLDAP, and Memcached) to push RFC 8955/8956 <code>Discard</code>, <code>Rate-Limit</code>, or <code>Mark DSCP</code> routes to specific GoBGP peers, optionally enforcing the exact same rule locally in VPP at the same time. Withdrawing the route also removes that local rule. If it is gone and you add a rule with the same order, match and action, the two cannot be told apart, and a withdrawal can remove yours.</li>
           <li><strong>Ingest Downstream (Sync RIB &rarr; VPP):</strong> Click <strong>Sync RIB &rarr; VPP</strong> (or automate <code>POST /api/bgp/flowspec/sync</code> / <code>POST /api/bgp/flowspec/ingest</code>) to translate FlowSpec routes received from upstream controllers like <strong>FastNetMon</strong> or <strong>ExaBGP</strong> directly into VPP FastACL rules, tagged with <code>source: flowspec</code> and their originating NLRI.</li>
         </ul>
 
         <h2 id="snapshots-fleet">Snapshots, Multi-Node Cluster Sync &amp; RBAC</h2>
         <h3>1-Click Snapshots &amp; Rollback</h3>
-        <p>Before making major policy changes or responding to an incident, create a named checkpoint in SQLite (<code>POST /api/snapshots</code>). Restoring a snapshot atomically replays the saved ruleset, IP sets, and active scrubbing settings back into VPP.</p>
+        <p>Before making major policy changes or responding to an incident, create a named checkpoint in SQLite (<code>POST /api/snapshots</code>). Restoring a snapshot replaces the live ruleset and active scrubbing settings and restores the saved IP sets; IP sets created later are kept. Open incidents keep their policers and scrub modes, and a scrub mode that only an incident resolved since had switched on stays off. Rules that no longer validate or that VPP refuses are <a href="#recovery">quarantined</a>, and the response counts them in <code>quarantined</code>. If none of the snapshot's rules can be installed, for a reason other than expiry, the restore is rolled back with <code>502</code> and the previous rules are put back. A snapshot does not include rules that were in quarantine when you created it.</p>
+
+        <h3 id="recovery">Recovery &amp; Quarantined Rules</h3>
+        <p>When VPP restarts, the Web UI reconnects and re-applies the saved rules, IP sets, scrubbing settings, and interface toggles. Until then, requests that need VPP answer <code>503</code>. With <code>--auto-restore</code>, the same happens when the Web UI itself starts.</p>
+        <p>Rules protect only interfaces on which the filter is on, and VPP does not remember that: an interface that is created again comes back unfiltered. The Web UI therefore saves the toggle of each interface by name and checks every 2 seconds, with or without the automation scheduler:</p>
+        <ul>
+          <li><strong>The interface exists when VPP is recovered:</strong> it is filtered right after the rules are back. Until then, VPP forwards its traffic unfiltered. If VPP was away for longer, the next attempt to reconnect can take up to 30 seconds.</li>
+          <li><strong>The interface is created later, or deleted and created again while VPP runs:</strong> it is unfiltered until the next check. It may have another <code>sw_if_index</code>, but must have the same name.</li>
+          <li><strong>The interface does not exist, or VPP refuses the toggle:</strong> the toggle stays pending. The panel above every view and <code>GET /api/recovery</code> name the interface and the reason, <code>GET /api/health</code> still answers <code>200</code> but adds <code>unfiltered_interfaces</code>, and the <a href="#prometheus">metrics</a> show it. For an interface that will not come back, an <code>operator</code> chooses <strong>Forget</strong>.</li>
+          <li><strong>The Web UI starts without <code>--auto-restore</code>:</strong> it changes nothing in VPP. It only keeps the filter on interfaces where it is on and was switched on in the Web UI, until a recovery applies every saved toggle. It reports the other saved toggles and the saved engine switches that differ in VPP, and waits for <a href="#unapplied">your choice</a>.</li>
+        </ul>
+        <p>To turn the filter off on an interface you turned on in the Web UI, use the Web UI or the API: the next check undoes <code>set interface fastacl &lt;interface&gt; disable</code>. If VPP is gone or does not answer in time, switching off fails with <code>503</code> and the filter stays on or comes back on with the recovery: switch it off again when VPP answers. Interfaces you only switched with <code>vppctl</code> are not saved, and neither is <code>scrub off</code> for an interface. The per-rule statistics and <code>psample</code> switches are saved too, and are tried again if VPP refuses them.</p>
+        <p>A saved rule that fails validation (for example, one that negates a field it does not match on) or that VPP refuses does not block the others. Unless it is still live in VPP, it is set aside in <strong>quarantine</strong>, and a panel above every view shows its order, match, and error:</p>
+        <ul>
+          <li><strong>Retry all</strong> (<code>operator</code>) tries the rules again after you fix the cause, for example after raising a classifier limit. Later recoveries also retry them. Rules marked permanent are never retried.</li>
+          <li><strong>Discard</strong> (<code>admin</code>) deletes a quarantined rule for good.</li>
+          <li>If the saved state cannot be applied at all, it is kept as <strong>unreadable</strong>. Download it from <code>GET /api/recovery/unreadable</code>, then restore a snapshot or have an <code>admin</code> discard it.</li>
+          <li>A scrub engine whose saved destination IP set cannot be identified stays off, because without the set it would challenge all traffic. Check the scrub settings after a recovery.</li>
+        </ul>
+        <p>Restoring a snapshot or deleting all rules also clears the previous quarantine. <code>POST /api/persistence/restore</code> re-applies the last saved state instead, and keeps and retries the quarantined rules.</p>
+
+        <h4 id="unapplied">Starting without <code>--auto-restore</code></h4>
+        <p>The Web UI then compares the saved state with VPP. If saved rules, IP sets, scrubbing settings, interface toggles, or engine switches are missing in VPP, for example because VPP restarted too, it says so in its log, in the panel above every view, in <code>unapplied</code> of <code>GET /api/recovery</code>, in <code>saved_state_unapplied</code> of <code>GET /api/health</code> (still <code>200</code>), and in the metric <code>fastacl_saved_state_unapplied</code>. Rules that expired meanwhile do not count. An IP set counts as missing only if VPP does not have it, or has it empty while the saved one has entries. VPP reports only how many entries a set has, so any other difference raises no alarm. An <code>operator</code> chooses:</p>
+        <ul>
+          <li><strong>Apply saved state</strong> (<code>POST /api/persistence/restore</code>) replaces what VPP has with the saved state, including the toggles and switches. If that replaces the entries of a live IP set by another number, the panel and <code>replaced_ipsets</code> in <code>unapplied</code> name the set and both numbers. Open incidents keep their policers and scrub modes; those of incidents resolved meanwhile do not come back.</li>
+          <li><strong>Keep what VPP has</strong> (<code>POST /api/persistence/save</code>) saves what VPP has over the saved state. Entries that were added with <code>vppctl</code> or a startup script stay in VPP but cannot be saved: the panel and <code>ipsets_not_saved</code> in the answer name the sets that have another number of entries than the Web UI knows. The saved state keeps the entries the Web UI knows for them.</li>
+        </ul>
+        <p>The choice stays open, also when the Web UI or VPP is started again, until you make it, a start with <code>--auto-restore</code> applies the saved state, or a start finds the saved state in VPP, with the saved number of entries in every IP set. That start compares only the numbers, so in rare cases saved entries can be lost: see <a href="reference.html#limits-webui">Known limits</a>. Until then, the saved rules, IP sets, and scrubbing settings stay as they are. You can make changes, and VPP applies them, but they are not saved: if you stop the Web UI and VPP, they are lost, and <strong>Apply saved state</strong> replaces them. Restoring a snapshot or deleting all rules does not make the choice, and cluster sync from this node answers <code>409</code>. If VPP restarts while the Web UI runs, recovery applies the saved state, or, if you or the automation made changes since the Web UI was started, what VPP had before.</p>
 
         <h3>Multi-Node Cluster Fleet Sync</h3>
-        <p>Running multiple edge and core scrubbing boxes? Register peer Spillway nodes (Base URL + Bearer API token) under <strong>Engine &amp; Admin</strong> and click <strong>Sync Fleet Now</strong> (<code>POST /api/cluster/sync</code>) to push your authoritative ruleset, IP sets, and active scrub config across every scrubber in parallel.</p>
+        <p>Running multiple edge and core scrubbing boxes? Register peer Spillway nodes (Base URL + Bearer API token) under <strong>Engine &amp; Admin</strong> and click <strong>Sync Fleet Now</strong> (<code>POST /api/cluster/sync</code>) to push your authoritative ruleset, IP sets, and active scrub config to every registered scrubber. While this node has quarantined rules or an unreadable state, sync answers <code>409</code> and pushes nothing, because the other nodes would lose those rules. Retry or discard them first.</p>
 
-        <h3>RBAC, Bearer API Tokens &amp; Immutable Audit Log</h3>
-        <p>Spillway enforces three role tiers across both browser sessions (HMAC-SHA256 signed <code>HttpOnly</code> cookies) and REST API clients (<code>Authorization: Bearer facl_...</code> or HTTP Basic):</p>
+        <h3>RBAC, Bearer API Tokens &amp; Audit Log</h3>
+        <p>Spillway enforces three role tiers across both browser sessions (server-side, with a signed <code>HttpOnly</code> cookie) and REST API clients (<code>Authorization: Bearer facl_...</code> or HTTP Basic):</p>
         <ul>
           <li><code>viewer</code>: Read-only access to rules, telemetry, tuples, datapath, and Prometheus <code>/metrics</code>.</li>
           <li><code>operator</code>: Full rule authoring, reordering, active scrubbing toggles, IP sets, BGP diversion, snapshots, and Packet Lab.</li>
-          <li><code>admin</code>: All operator permissions plus RBAC user management, API token issuance/revocation, cluster node registration, and full audit review.</li>
+          <li><code>admin</code>: All operator permissions plus RBAC user management, API token issuance/revocation, cluster node registration, and full audit review. Demoting or deleting the last admin is refused with <code>400</code>.</li>
         </ul>
-        <p>Every mutating action is written to an immutable SQLite <strong>Operator Audit Log</strong> recording timestamp, actor username, role, action, and target.</p>
+        <p>Changes are written to the <strong>Operator Audit Log</strong> in SQLite, which the Web UI and API cannot edit, recording timestamp, actor username, role, action, and target.</p>
+        <p>Role changes apply to the next request, and a password change ends that user's sessions. See <a href="reference.html#sessions-limits">sessions and request limits</a>.</p>
 
         <h2 id="prometheus">Prometheus &amp; Grafana Observability</h2>
-        <p>Spillway exposes native Prometheus metrics at <code>GET /metrics</code> (authenticated with a read-only <code>viewer</code> Bearer token or Basic Auth) covering aggregate processed/dropped packets, bytes, PPS, L3/L1 bps, policed/per-src/shadow/redirect totals, active SYN cookie / DNS TC=1 / UDP knock counters, per-rule counters, and TupleMerge tuple counts:</p>
+        <p>Spillway exposes native Prometheus metrics at <code>GET /metrics</code> (authenticated with a read-only <code>viewer</code> Bearer token or Basic Auth) covering aggregate processed/dropped packets, bytes, PPS, L3/L1 bps, policed/per-src/shadow/redirect totals, active SYN cookie / DNS TC=1 / UDP knock counters, per-rule counters, and TupleMerge tuple counts. Alert on <code>fastacl_saved_state_unapplied == 1</code>: saved rules or settings are <a href="#unapplied">missing in VPP</a> and wait for an operator. Also alert on <code>fastacl_interface_filter_wanted == 1 and on (instance, interface) fastacl_interface_filter_active == 0</code>: the filter is switched on for that interface, but VPP does not filter it:</p>
 
         <div class="code-frame">
           <div class="code-frame-head">
@@ -161,15 +197,17 @@
           <pre id="cmd-prom">scrape_configs:
   - job_name: spillway_scrubbers
     scrape_interval: 5s
+    scheme: https
     metrics_path: /metrics
     authorization:
       type: Bearer
       credentials: "facl_your_viewer_token_here"
     static_configs:
       - targets:
-          - "10.0.0.11:8080"
-          - "10.0.0.12:8080"</pre>
+          - "scrubber-01.internal.example.com"
+          - "scrubber-02.internal.example.com"</pre>
         </div>
+        <p>Scrape through the <a href="quickstart.html#tls-proxy">TLS proxy</a>: over plain HTTP the token can be read on the way.</p>
 
         <nav class="docs-pager" aria-label="Chapter pagination">
           <a class="pager-link" href="active-scrubbing.html">
@@ -178,7 +216,7 @@
           </a>
           <a class="pager-link next" href="reference.html">
             <span class="pager-dir">Next &rarr;</span>
-            <span class="pager-title">07 · CLI, API &amp; 100G Tuning</span>
+            <span class="pager-title">07 · CLI, API &amp; Tuning</span>
           </a>
         </nav>
       </article>
@@ -213,6 +251,6 @@
     <div id="lightbox-body" class="lightbox-body"></div>
   </dialog>
 
-  <script type="module" src="../assets/js/site.js"></script>
+  <script type="module" src="../assets/js/site.js?v=1.0"></script>
 </body>
 </html>

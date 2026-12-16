@@ -7,8 +7,8 @@
   <meta name="description" content="Authoring Spillway FlowSpec rules: all 12 RFC 8955/8956 match criteria, L3/L4/Payload bit &amp; byte offsets, payload substrings, negation, named IP sets, threat feeds, policing, shadow mode, and all 17 built-in templates.">
   <link rel="icon" type="image/svg+xml" href="../favicon.svg">
   <link rel="stylesheet" href="../assets/css/tokens.css">
-  <link rel="stylesheet" href="../assets/css/site.css">
-  <link rel="stylesheet" href="../assets/css/docs.css">
+  <link rel="stylesheet" href="../assets/css/site.css?v=1.0">
+  <link rel="stylesheet" href="../assets/css/docs.css?v=1.0">
 </head>
 <body>
   <a class="skip-link" href="#main-content">Skip to main content</a>
@@ -74,7 +74,7 @@
         <div class="docs-nav-title">Automation &amp; Reference</div>
         <ul class="docs-nav-list">
           <li><a href="gobgp-and-automation.html"><span class="nav-code">06</span> GoBGP, VIPs &amp; Fleet</a></li>
-          <li><a href="reference.html"><span class="nav-code">07</span> CLI, API &amp; 100G Tuning</a></li>
+          <li><a href="reference.html"><span class="nav-code">07</span> CLI, API &amp; Tuning</a></li>
         </ul>
       </div>
     </aside>
@@ -103,9 +103,9 @@
         <p>Clicking <strong>Add Rule</strong> opens Spillway's right slide-over composer while keeping your active ruleset and order numbers visible on the left. Choose whichever authoring flow fits the moment:</p>
         <ol>
           <li><strong>Visual Builder:</strong> Full form covering all 12 RFC types, interactive 3-state TCP &amp; fragment bitmask matrices, <code>!not</code> negation pills, byte/bit offsets with presets, policing/redirect fields, shadow/TTL toggles, and a live VPP CLI preview.</li>
-          <li><strong>DDoS Mitigation Templates:</strong> 17 battle-tested templates across Amplification, Rate Limiting, TCP, Fragmentation, Botnet Fingerprinting, Traffic Engineering, Policy, Observability, and Payload Offsets—install in one click or customize before applying.</li>
-          <li><strong>CLI Script &amp; JSON Batch Import:</strong> Paste or upload <code>.cli</code> or <code>.json</code> rulesets, validate with live preview, and install atomically via <code>fastacl_rule_add_batch</code>.</li>
-          <li><strong>Bulk CIDR List Builder:</strong> Paste mixed IPv4 and IPv6 hosts/CIDRs and expand them with shared direction, action, protocol, port, and sample ratio in a single batch.</li>
+          <li><strong>DDoS Mitigation Templates:</strong> 17 templates across Amplification, Rate Limiting, TCP, Fragmentation, Botnet Fingerprinting, Traffic Engineering, Policy, Observability, and Payload Offsets—install in one click or customize before applying.</li>
+          <li><strong>CLI Script &amp; JSON Batch Import:</strong> Paste or upload <code>.cli</code> or <code>.json</code> rulesets, validate with live preview, and install all or nothing: one invalid line, or a rule VPP cannot take, refuses the whole import. Rules that already exist are skipped.</li>
+          <li><strong>Bulk CIDR List Builder:</strong> Paste mixed IPv4 and IPv6 hosts/CIDRs and expand them with shared direction, action, protocol, port, and sample ratio in a single batch, also all or nothing.</li>
         </ol>
 
         <figure class="doc-figure">
@@ -136,12 +136,12 @@
               </tr>
               <tr>
                 <td><span class="stamp stamp-ochre">police</span></td>
-                <td>Aggregate token-bucket (<code>rate-pps</code>/<code>burst-pkts</code>, <code>rate-bps</code>/<code>burst-bytes</code>) and/or fair-share <strong>per-source-IP</strong> rate limiter (<code>per-src-pps</code>, <code>per-src-burst</code>).</td>
+                <td>Aggregate token-bucket (<code>rate-pps</code>/<code>burst-pkts</code>, <code>rate-bps</code>/<code>burst-bytes</code>) and/or fair-share <strong>per-source</strong> rate limiter, per address for IPv4 and per <code>/64</code> for IPv6 (<code>per-src-pps</code>, <code>per-src-burst</code>). Both have <a href="reference.html#limits-rates">limits you should know</a>.</td>
                 <td><code>action police per-src-pps 250 per-src-burst 500</code></td>
               </tr>
               <tr>
                 <td><span class="stamp stamp-blue">redirect</span></td>
-                <td>Rewrites IPv4/IPv6 DSCP (<code>set-dscp 0..63</code>) and/or steers matched packets to an alternate VPP interface (e.g. deep inspection sensor or scavenger queue).</td>
+                <td>Rewrites IPv4/IPv6 DSCP (<code>set-dscp 0..63</code>) and/or steers matched packets to an alternate VPP interface (e.g. deep inspection sensor or scavenger queue). If that interface is deleted, the rule changes to <code>drop</code> and stays so when the interface returns. Delete the rule first, or delete and add it again afterwards.</td>
                 <td><code>action redirect set-dscp 8</code></td>
               </tr>
               <tr>
@@ -155,16 +155,16 @@
 
         <p>Two orthogonal modifiers attach to any action:</p>
         <ul>
-          <li><code>shadow</code> — <strong>Dry-Run Mode:</strong> Evaluates the rule at full line rate and increments hit counters, but forwards packets unchanged. Click <strong>Enforce</strong> in the Web UI to promote a validated shadow rule to active enforcement.</li>
-          <li><code>ttl-sec &lt;seconds&gt;</code> — <strong>Auto-Expiry:</strong> Automatically removes temporary incident mitigations after the countdown finishes (<code>0</code> = permanent).</li>
+          <li><code>shadow</code> — <strong>Dry-Run Mode:</strong> Evaluates the rule like any other and increments hit counters, but forwards packets unchanged. Click <strong>Enforce</strong> in the Web UI to promote a validated shadow rule to active enforcement.</li>
+          <li><code>ttl-sec &lt;seconds&gt;</code> — <strong>Auto-Expiry:</strong> A temporary rule stops matching at expiry (<code>0</code> = permanent). VPP's <code>fastacl-rule-reaper</code> checks once a second and deletes expired rules, removing them from rule listings and exports. Each sweep pauses the workers only once, however many rules expire. VPP can then reuse the freed indices. Reordering rules in the Web UI keeps their remaining lifetime.</li>
         </ul>
 
         <h2 id="offsets-substr">Arbitrary Byte &amp; Bit Offsets + Payload Substrings</h2>
         <p>When attackers craft custom UDP floods or abuse specific protocol flags inside L3/L4 headers or payloads, standard 5-tuple rules are too blunt. Spillway lets you attach up to <strong>4 offset terms per rule</strong> anchored to <code>l3</code> (IP header), <code>l4</code> (TCP/UDP/ICMP header), or <code>payload</code> (L4 payload start):</p>
         <ul>
           <li><strong>Byte offsets:</strong> Match 1 to 8 bytes with a 64-bit <code>value</code> and optional <code>mask</code>.</li>
-          <li><strong>Bit offsets:</strong> Match arbitrary bit fields (1 to 64 bits) starting at any <code>byte</code> + <code>bit</code> (0–7, MSB-first), including fields that cross byte boundaries (like the 20-bit IPv6 Flow Label).</li>
-          <li><strong>Bounded payload substring:</strong> Match up to 32 bytes anywhere within the first <code>substr-depth</code> bytes (default 256B, max 2048B) without unbounded regex overhead.</li>
+          <li><strong>Bit offsets:</strong> Match arbitrary bit fields (1 to 64 bits) starting at <code>byte.bit</code> (bit 0–7, MSB-first), including fields that cross byte boundaries (like the 20-bit IPv6 Flow Label).</li>
+          <li><strong>Bounded payload substring:</strong> Match up to 32 bytes anywhere within the first <code>depth</code> bytes (default 256B, max 2048B). Leave the pattern unquoted in the VPP CLI: quote marks are matched literally.</li>
         </ul>
 
         <div class="code-frame">
@@ -177,15 +177,13 @@ fastacl rule add order 50 proto 17 dst-port 123 \
   offset payload 0 bytes 4 value 0x1700032a mask 0x07ffffff action drop
 
 # 2. DNS QR=1 (unsolicited response) 1-bit offset at payload byte 2, bit 0
-fastacl rule add order 55 proto 17 dst-port 53 \
-  offset payload 2 bit 0 len 1 value 0x1 action drop
+fastacl rule add order 55 proto 17 dst-port 53 offset payload 2.0 bits 1 value 0x1 action drop
 
-# 3. IPv6 20-bit Flow Label cross-byte bit offset (L3 byte 1, bit 4, len 20)
-fastacl rule add order 60 dst6 2001:db8::/32 \
-  offset l3 1 bit 4 len 20 value 0xabcde action drop
+# 3. IPv6 20-bit Flow Label cross-byte bit offset (L3 byte 1, bit 4)
+fastacl rule add order 60 dst6 2001:db8::/32 offset l3 1.4 bits 20 value 0xabcde action drop
 
 # 4. Bounded payload substring scan (first 256 bytes) in shadow dry-run mode
-fastacl rule add order 70 proto 17 substr "FLOODBOT" substr-depth 256 action drop shadow
+fastacl rule add order 70 proto 17 substr FLOODBOT depth 256 action drop shadow
 
 # 5. Per-field negation: drop all TCP to web VIP EXCEPT port 443
 fastacl rule add order 45 dst 198.51.100.10/32 proto 6 not dst-port 443 action drop
@@ -194,7 +192,7 @@ fastacl rule add order 45 dst 198.51.100.10/32 proto 6 not dst-port 443 action d
 fastacl rule add order 65 dst 198.51.100.0/24 ttl 1-8 vlan 100 action drop</pre>
         </div>
 
-        <h2 id="ipsets-feeds">Named IP Sets (<code>@set-name</code>) &amp; Threat Feeds</h2>
+        <h2 id="ipsets-feeds">Named IP Sets &amp; Threat Feeds</h2>
         <p>Instead of installing 10,000 individual drop rules for a botnet blocklist—which bloats rule tables and requires updating multiple rules whenever an IP changes—Spillway provides native C-plane <strong>Named IP Sets</strong> (IPv4 and IPv6). Each set hashes entries per prefix length (0–32 for IPv4, 0–128 for IPv6) with a bitmask of populated lengths, so membership lookup runs in <strong>O(distinct prefix lengths in the set)</strong>.</p>
 
         <div class="code-frame">
@@ -203,16 +201,19 @@ fastacl rule add order 65 dst 198.51.100.0/24 ttl 1-8 vlan 100 action drop</pre>
             <button type="button" class="copy-btn" data-copy="#cmd-ipset">Copy</button>
           </div>
           <pre id="cmd-ipset">fastacl ipset create botnet-blocklist
-fastacl ipset add botnet-blocklist 203.0.113.40/32
-fastacl ipset add botnet-blocklist 198.18.0.0/16
+fastacl ipset entry add botnet-blocklist 203.0.113.40/32
+fastacl ipset entry add botnet-blocklist 198.18.0.0/16
 
-# Reference with @name in any rule (supports negation: not src-set @trusted-peers)
-fastacl rule add order 15 src-set @botnet-blocklist action drop
+# Use the bare set name (supports negation: not src-set trusted-peers)
+fastacl rule add order 15 src-set botnet-blocklist action drop
 
 show fastacl ipsets</pre>
         </div>
 
-        <p>In the <strong>IP Sets &amp; Feeds</strong> tab, you can subscribe to external threat feeds such as <strong>Spamhaus DROP</strong>, <strong>FireHOL netsets</strong>, or plain HTTPS/inline CIDR lists. Syncing a feed atomically reconciles the target VPP IP set, and sets referenced by active rules are protected against accidental deletion.</p>
+        <p>All sets share a limit of 1,048,576 entries (<code>max-ipset-entries</code>) and the <a href="reference.html#classifier-limits">main-heap budget</a> with the rules; entries that do not fit are refused. You cannot delete a set while a rule or a <a href="active-scrubbing.html#scrub-destination-sets">scrub destination scope</a> uses it, even if that scrub engine is off.</p>
+
+        <p>In the <strong>IP Sets &amp; Feeds</strong> tab, you can subscribe to external threat feeds such as <strong>Spamhaus DROP</strong>, <strong>FireHOL netsets</strong>, or plain HTTPS/inline CIDR lists. With <a href="gobgp-and-automation.html#vip-automation">background automation</a> enabled, each cycle refreshes enabled feeds that have no previous sync attempt or whose <code>interval_sec</code> (default 3600 seconds) has elapsed since the last attempt. A failed fetch also counts as an attempt. Sync replaces the target VPP IP set's entries; active rules can continue referencing the set.</p>
+        <p>A feed from a URL can have up to 8 MiB and must arrive within 30 seconds. The Web UI never applies part of a feed: if it is larger or the download ends early, the sync fails, the set keeps its entries, and the feed's status says <code>feed is larger than 8 MiB</code> or <code>feed is incomplete</code>. Only a complete answer with status 200 that has nothing but comments and blank lines empties the set. Any other answer without a valid entry, such as an empty answer or a login page, fails the sync too, and so does a compressed one or one with contradictory lengths or an unreadable header; the status gives the reason. Split a larger feed into several feeds with a set each. If the server sends neither a length nor a chunked body, the Web UI can only notice a feed that ends within a line, so such a feed must end with a newline and cannot empty the set. Entries are written to VPP one by one: a first sync takes about a minute per 100,000 entries, and the rest of the Web UI and the automation wait until it is done.</p>
 
         <figure class="doc-figure">
           <img src="../assets/screenshots/webui-ipsets.png" alt="Spillway Named IP Sets and Threat Feed Subscriptions screen" width="1600" height="960" data-zoom-img>
@@ -298,6 +299,6 @@ show fastacl ipsets</pre>
     <div id="lightbox-body" class="lightbox-body"></div>
   </dialog>
 
-  <script type="module" src="../assets/js/site.js"></script>
+  <script type="module" src="../assets/js/site.js?v=1.0"></script>
 </body>
 </html>

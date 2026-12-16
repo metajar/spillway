@@ -10,6 +10,43 @@
 #include <fastacl/fastacl.h>
 #include <fastacl/fastacl_ipset.h>
 
+/* Only the main thread changes the rule pool. */
+static u32 n_ttl_rules;
+
+/* Per-source rate-limit buckets are keyed by a hash of (source address, rule
+ * index); the entries owned by a deleted rule cannot be located individually,
+ * so the whole table is flushed.  Token state is soft and rules change only on
+ * the control plane. */
+static void
+fastacl_rule_src_rl_flush (fastacl_main_t *fsm)
+{
+  foreach_fastacl_per_worker (pw, fsm)
+  {
+    if (pw->src_rl_table)
+      vec_zero (pw->src_rl_table);
+  }
+}
+
+/* A rule referencing an IPv6-only IP set without an explicit address family
+ * is pinned to IPv6: without the flag the rule would be checked, deduplicated
+ * and budgeted against the IPv4 tuples while being stored in the IPv6 ones. */
+static void
+fastacl_rule_normalize_match (fastacl_match_t *match)
+{
+  if (match->flags & FASTACL_MATCH_DST_IPSET)
+    {
+      u8 set_ip6 = 0;
+      if (fastacl_ipset_exists (match->dst_ipset_id, &set_ip6) && set_ip6)
+	match->flags |= FASTACL_MATCH_IS_IP6;
+    }
+  if (match->flags & FASTACL_MATCH_SRC_IPSET)
+    {
+      u8 set_ip6 = 0;
+      if (fastacl_ipset_exists (match->src_ipset_id, &set_ip6) && set_ip6)
+	match->flags |= FASTACL_MATCH_IS_IP6;
+    }
+}
+
 static int
 fastacl_match_valid (const fastacl_match_t *m)
 {
@@ -113,20 +150,8 @@ fastacl_rule_alloc (fastacl_main_t *fsm, u32 order, const fastacl_match_t *match
   rule->action = *action;
   rule->created_at = now;
   rule->expires_at = action->ttl_sec ? (now + (f64) action->ttl_sec) : 0.0;
-
-  /* Auto-align IS_IP6 if an IPv6 IP set is referenced without explicit address */
-  if (rule->match.flags & FASTACL_MATCH_DST_IPSET)
-    {
-      u8 set_ip6 = 0;
-      if (fastacl_ipset_exists (rule->match.dst_ipset_id, &set_ip6) && set_ip6)
-	rule->match.flags |= FASTACL_MATCH_IS_IP6;
-    }
-  if (rule->match.flags & FASTACL_MATCH_SRC_IPSET)
-    {
-      u8 set_ip6 = 0;
-      if (fastacl_ipset_exists (rule->match.src_ipset_id, &set_ip6) && set_ip6)
-	rule->match.flags |= FASTACL_MATCH_IS_IP6;
-    }
+  if (rule->expires_at > 0.0)
+    n_ttl_rules++;
 
   fastacl_per_worker_rule_vecs_validate (fsm, rule->index);
   fastacl_rule_gen_bump (fsm, rule->index);
@@ -137,85 +162,147 @@ fastacl_rule_alloc (fastacl_main_t *fsm, u32 order, const fastacl_match_t *match
   return rule->index;
 }
 
+/* Called with the worker barrier held: mutates the rule pool, the tuple tables
+ * and the per-worker rule vectors, all of which workers read lock-free. */
+static int
+fastacl_rule_add_locked (u32 order, const fastacl_match_t *norm, const fastacl_action_t *action,
+			 u32 *rule_index_out)
+{
+  fastacl_main_t *fsm = &fastacl_main;
+  u32 rule_index;
+
+  if (fastacl_tss_rule_exists (fsm, order, norm))
+    return VNET_API_ERROR_ENTRY_ALREADY_EXISTS;
+
+  if (pool_elts (fsm->rules) >= fsm->max_rules || !fastacl_tss_rule_fits (fsm, norm))
+    return VNET_API_ERROR_TABLE_TOO_BIG;
+
+  rule_index = fastacl_rule_alloc (fsm, order, norm, action);
+  fastacl_tss_insert_rule (fsm, rule_index);
+
+  if (rule_index_out)
+    *rule_index_out = rule_index;
+
+  return 0;
+}
+
 int
 fastacl_rule_add (u32 order, const fastacl_match_t *match, const fastacl_action_t *action,
 		  u32 *rule_index_out)
 {
   fastacl_main_t *fsm = &fastacl_main;
-  u32 rule_index;
+  u32 rule_index = ~0u;
   int rv;
 
   if ((rv = fastacl_rule_check (match, action)))
     return rv;
 
   fastacl_match_t norm = *match;
-  if (norm.flags & FASTACL_MATCH_DST_IPSET)
-    {
-      u8 set_ip6 = 0;
-      if (fastacl_ipset_exists (norm.dst_ipset_id, &set_ip6) && set_ip6)
-	norm.flags |= FASTACL_MATCH_IS_IP6;
-    }
-  if (norm.flags & FASTACL_MATCH_SRC_IPSET)
-    {
-      u8 set_ip6 = 0;
-      if (fastacl_ipset_exists (norm.src_ipset_id, &set_ip6) && set_ip6)
-	norm.flags |= FASTACL_MATCH_IS_IP6;
-    }
+  fastacl_rule_normalize_match (&norm);
 
-  if (fastacl_tss_rule_exists (fsm, order, &norm))
-    return VNET_API_ERROR_ENTRY_ALREADY_EXISTS;
-
-  rule_index = fastacl_rule_alloc (fsm, order, &norm, action);
-  fastacl_tss_insert_rule (fsm, rule_index);
+  vlib_worker_thread_barrier_sync (fsm->vlib_main);
+  rv = fastacl_rule_add_locked (order, &norm, action, &rule_index);
+  vlib_worker_thread_barrier_release (fsm->vlib_main);
 
   if (rule_index_out)
     *rule_index_out = rule_index;
 
-  vlib_log_info (fsm->log_class, "rule add: index=%u order=%u", rule_index, order);
+  if (rv == 0)
+    vlib_log_info (fsm->log_class, "rule add: index=%u order=%u", rule_index, order);
 
-  return 0;
+  return rv;
 }
 
-u32
+/* Entries that are invalid or duplicates are skipped; *n_added_out counts the
+ * rest.  Returns TABLE_TOO_BIG if at least one entry was refused for lack of room. */
+int
 fastacl_rule_add_batch (const u32 *orders, const fastacl_match_t *matches,
-			const fastacl_action_t *actions, u32 count)
+			const fastacl_action_t *actions, u32 count, u32 *n_added_out)
 {
   fastacl_main_t *fsm = &fastacl_main;
   u32 n_added = 0;
+  int rv = 0;
+  u32 *ok_orders = 0;
+  fastacl_match_t *ok_matches = 0;
+  fastacl_action_t *ok_actions = 0;
+
+  /* Same per-entry validation and normalization as fastacl_rule_add, before
+   * the barrier: an entry a single add would reject is not added at all. */
+  for (u32 i = 0; i < count; i++)
+    {
+      if (fastacl_rule_check (&matches[i], &actions[i]))
+	continue;
+
+      fastacl_match_t norm = matches[i];
+      fastacl_rule_normalize_match (&norm);
+      vec_add1 (ok_orders, orders[i]);
+      vec_add1 (ok_matches, norm);
+      vec_add1 (ok_actions, actions[i]);
+    }
 
   fsm->tss_bulk_mode = 1;
 
-  for (u32 i = 0; i < count; i++)
-    if (fastacl_rule_add (orders[i], &matches[i], &actions[i], 0) == 0)
-      n_added++;
+  /* One barrier for the whole batch instead of one per rule. */
+  vlib_worker_thread_barrier_sync (fsm->vlib_main);
+  for (u32 i = 0; i < vec_len (ok_orders); i++)
+    {
+      int entry_rv = fastacl_rule_add_locked (ok_orders[i], &ok_matches[i], &ok_actions[i], 0);
+      if (entry_rv == 0)
+	n_added++;
+      else if (entry_rv == VNET_API_ERROR_TABLE_TOO_BIG)
+	rv = entry_rv;
+    }
 
   fsm->tss_bulk_mode = 0;
   fastacl_tss_finalize (fsm);
+  vlib_worker_thread_barrier_release (fsm->vlib_main);
+
+  vec_free (ok_orders);
+  vec_free (ok_matches);
+  vec_free (ok_actions);
 
   vlib_log_info (fsm->log_class, "rule add batch: %u of %u added", n_added, count);
 
-  return n_added;
+  *n_added_out = n_added;
+  return rv;
 }
 
-int
-fastacl_rule_del (u32 rule_index)
+/* Called with the worker barrier held.  Returns nonzero if the rule owned
+ * per-source buckets: the caller must flush them before releasing the barrier,
+ * so that the freed index does not inherit them. */
+static int
+fastacl_rule_del_locked (u32 rule_index)
 {
   fastacl_main_t *fsm = &fastacl_main;
-  fastacl_rule_t *rule;
-
-  if (pool_is_free_index (fsm->rules, rule_index))
-    return VNET_API_ERROR_NO_SUCH_ENTRY;
-
-  rule = pool_elt_at_index (fsm->rules, rule_index);
+  fastacl_rule_t *rule = pool_elt_at_index (fsm->rules, rule_index);
+  int had_src_rl = rule->action.per_src_pps != 0;
 
   if (rule->action.sample_ratio && fsm->n_sample_rules)
     fsm->n_sample_rules--;
+  if (rule->expires_at > 0.0)
+    n_ttl_rules--;
 
   fastacl_tss_remove_rule (fsm, rule_index);
   pool_put (fsm->rules, rule);
 
   fastacl_per_worker_rule_reset (fsm, rule_index);
   fastacl_rule_gen_bump (fsm, rule_index);
+
+  return had_src_rl;
+}
+
+int
+fastacl_rule_del (u32 rule_index)
+{
+  fastacl_main_t *fsm = &fastacl_main;
+
+  if (pool_is_free_index (fsm->rules, rule_index))
+    return VNET_API_ERROR_NO_SUCH_ENTRY;
+
+  vlib_worker_thread_barrier_sync (fsm->vlib_main);
+  if (fastacl_rule_del_locked (rule_index))
+    fastacl_rule_src_rl_flush (fsm);
+  vlib_worker_thread_barrier_release (fsm->vlib_main);
 
   vlib_log_info (fsm->log_class, "rule del: index=%u", rule_index);
 
@@ -228,17 +315,66 @@ fastacl_rule_del_all (void)
   fastacl_main_t *fsm = &fastacl_main;
   fastacl_rule_t *rule;
 
+  vlib_worker_thread_barrier_sync (fsm->vlib_main);
   pool_foreach (rule, fsm->rules)
-    {
-      fastacl_per_worker_rule_reset (fsm, rule->index);
-      fastacl_rule_gen_bump (fsm, rule->index);
-    }
+    fastacl_rule_gen_bump (fsm, rule->index);
+  fastacl_per_worker_rule_reset_all (fsm);
+  fastacl_rule_src_rl_flush (fsm);
 
   pool_free (fsm->rules);
   fsm->n_sample_rules = 0;
+  n_ttl_rules = 0;
   fastacl_tss_clear (fsm);
+  vlib_worker_thread_barrier_release (fsm->vlib_main);
 
   vlib_log_info (fsm->log_class, "rule del all: all rules removed");
 
   return 0;
 }
+
+static uword
+fastacl_rule_reaper_process (vlib_main_t *vm, vlib_node_runtime_t *rt, vlib_frame_t *f)
+{
+  fastacl_main_t *fsm = &fastacl_main;
+
+  while (1)
+    {
+      vlib_process_suspend (vm, 1.0);
+      if (n_ttl_rules == 0)
+	continue;
+
+      fastacl_rule_t *rule;
+      u32 *expired = 0;
+      f64 now = vlib_time_now (vm);
+
+      pool_foreach (rule, fsm->rules)
+	{
+	  if (rule->expires_at > 0.0 && now >= rule->expires_at)
+	    vec_add1 (expired, rule->index);
+	}
+      if (!expired)
+	continue;
+
+      /* Stop the workers once for the whole sweep, and flush the per-source
+       * buckets once. */
+      int flush_src_rl = 0;
+      vlib_worker_thread_barrier_sync (vm);
+      for (u32 i = 0; i < vec_len (expired); i++)
+	flush_src_rl |= fastacl_rule_del_locked (expired[i]);
+      if (flush_src_rl)
+	fastacl_rule_src_rl_flush (fsm);
+      vlib_worker_thread_barrier_release (vm);
+
+      for (u32 i = 0; i < vec_len (expired); i++)
+	vlib_log_info (fsm->log_class, "rule expired: index=%u", expired[i]);
+      vec_free (expired);
+    }
+
+  return 0;
+}
+
+VLIB_REGISTER_NODE (fastacl_rule_reaper_node, static) = {
+  .function = fastacl_rule_reaper_process,
+  .type = VLIB_NODE_TYPE_PROCESS,
+  .name = "fastacl-rule-reaper",
+};

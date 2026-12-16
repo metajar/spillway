@@ -36,6 +36,7 @@ add_vpp_plugin(fastacl
   fastacl_format.h
   fastacl_ipset.h
   fastacl_scrub.h
+  fastacl_siphash.h
   fastacl_types.h
   fastacl_tss.h
   fastacl_match_inline.h

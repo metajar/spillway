@@ -11,9 +11,11 @@
 #include <vnet/ip/ip6_packet.h>
 #include <vnet/tcp/tcp_packet.h>
 #include <vnet/udp/udp_packet.h>
+#include <sys/random.h>
 #include <fastacl/fastacl.h>
 #include <fastacl/fastacl_ipset.h>
 #include <fastacl/fastacl_scrub.h>
+#include <fastacl/fastacl_siphash.h>
 
 static_always_inline u64
 fastacl_mix64 (u64 k)
@@ -45,9 +47,21 @@ fastacl_scrub_init (fastacl_main_t *fsm)
   fsm->scrub.dns_dst_ipset_id = FASTACL_IPSET_NONE;
   fsm->scrub.udp_knock_dst_ipset_id = FASTACL_IPSET_NONE;
   fsm->scrub.udp_knock_window_ms = 5000;
-  fsm->scrub.syn_cookie_secret = (u32) (clib_cpu_time_now () ^ 0x5a17c0deU);
-  if (fsm->scrub.syn_cookie_secret == 0)
-    fsm->scrub.syn_cookie_secret = 0x5a17c0deU;
+}
+
+/* Drawn when SYN cookies are first enabled, then kept until VPP exits.  Private to
+ * this file, so that no reply, dump or log can show it. */
+static u64 syn_cookie_key[FASTACL_SIPHASH_KEY_WORDS];
+static u8 syn_cookie_key_ready;
+
+static int
+scrub_syn_cookie_key_init (void)
+{
+  /* Workers are stopped: do not wait for the kernel to gather entropy. */
+  if (!syn_cookie_key_ready)
+    syn_cookie_key_ready =
+      getrandom (syn_cookie_key, sizeof (syn_cookie_key), GRND_NONBLOCK) == sizeof (syn_cookie_key);
+  return syn_cookie_key_ready;
 }
 
 void
@@ -94,9 +108,14 @@ fastacl_scrub_config_set (const fastacl_scrub_cfg_t *cfg)
       !fastacl_ipset_exists (cfg->udp_knock_dst_ipset_id, 0))
     return VNET_API_ERROR_NO_SUCH_ENTRY;
 
-  u32 secret = fsm->scrub.syn_cookie_secret;
+  if (cfg->syn_cookie_enabled && !scrub_syn_cookie_key_init ())
+    {
+      vlib_log_err (fsm->log_class, "SYN cookies stay off: the kernel has no random key for them "
+				    "yet, try again later");
+      return VNET_API_ERROR_SYSCALL_ERROR_1;
+    }
+
   fsm->scrub = *cfg;
-  fsm->scrub.syn_cookie_secret = secret;
   if (fsm->scrub.verified_ttl_sec == 0)
     fsm->scrub.verified_ttl_sec = 300;
   if (fsm->scrub.udp_knock_window_ms == 0)
@@ -199,26 +218,53 @@ fastacl_per_src_rl_check (fastacl_per_worker_t *pw, u32 rule_index, const fastac
   return 1;
 }
 
+static_always_inline void
+fastacl_outer_csum_update (u16 *outer_csum, u16 old, u16 new)
+{
+  ip_csum_t sum = ip_csum_update_inline (*outer_csum, old, new, 0, sizeof (u16));
+  u16 csum = ip_csum_fold (sum);
+  /* Zero means "no checksum" for UDP; 0xffff is equivalent for UDP and GRE. */
+  *outer_csum = csum ? csum : 0xffff;
+}
+
+/* outer_csum is the checksum of the tunnel header around ip0, or NULL. ip0 is at an
+ * even offset from the start of the bytes it covers. */
 void
-fastacl_rewrite_dscp (ip4_header_t *ip0, int is_ip6, u8 dscp)
+fastacl_rewrite_dscp (ip4_header_t *ip0, int is_ip6, u8 dscp, u16 l3_avail, u16 *outer_csum)
 {
   u8 clean_dscp = dscp & 0x3f;
+  u16 old_first, new_first; /* the 16-bit word holding the DSCP, host order */
   if (!is_ip6)
     {
+      /* A truncated packet can claim an IHL larger than the received bytes;
+       * rewriting its checksum would read past the packet. */
+      if (ip4_header_bytes (ip0) > l3_avail)
+	return;
       u8 old_tos = ip0->tos;
       u8 new_tos = (u8) ((clean_dscp << 2) | (old_tos & 0x03));
       if (old_tos == new_tos)
 	return;
+      u16 old_checksum = ip0->checksum;
       ip0->tos = new_tos;
       ip0->checksum = ip4_header_checksum (ip0);
+      old_first = (u16) ((ip0->ip_version_and_header_length << 8) | old_tos);
+      new_first = (u16) ((ip0->ip_version_and_header_length << 8) | new_tos);
+      /* Cancels out the TOS change unless the old header checksum was wrong. */
+      if (PREDICT_FALSE (outer_csum != 0))
+	fastacl_outer_csum_update (outer_csum, old_checksum, ip0->checksum);
     }
   else
     {
       ip6_header_t *ip6 = (ip6_header_t *) ip0;
       u32 vtcfl = clib_net_to_host_u32 (ip6->ip_version_traffic_class_and_flow_label);
+      old_first = (u16) (vtcfl >> 16);
       vtcfl = (vtcfl & ~(0x3fu << 22)) | ((u32) clean_dscp << 22);
+      new_first = (u16) (vtcfl >> 16);
       ip6->ip_version_traffic_class_and_flow_label = clib_host_to_net_u32 (vtcfl);
     }
+  if (PREDICT_FALSE (outer_csum != 0))
+    fastacl_outer_csum_update (outer_csum, clib_host_to_net_u16 (old_first),
+			       clib_host_to_net_u16 (new_first));
 }
 
 /* --------------------------------------------------------------------------
@@ -254,23 +300,30 @@ scrub_dst_in_scope (const fastacl_main_t *fsm, u32 ipset_id, const fastacl_parse
   return fastacl_ipset_match_ip4 (fsm, ipset_id, &p->ip0->dst_address);
 }
 
+/* The client's sequence number is left out: a cookie proves its address, not a
+ * connection, and the first segment to arrive may be a later one. */
 static_always_inline u32
-scrub_compute_syn_cookie (u32 secret, const ip4_header_t *ip0, int is_ip6, u16 sport_net,
-			  u16 dport_net, u64 epoch)
+scrub_compute_syn_cookie (const ip4_header_t *ip0, int is_ip6, u16 sport_net, u16 dport_net,
+			  u64 epoch)
 {
-  u64 h = ((u64) secret << 32) ^ epoch ^ ((u64) sport_net << 16) ^ dport_net;
+  u64 words[6] = { (u64) is_ip6 << 32 | (u64) sport_net << 16 | dport_net, epoch };
+  u32 n_words;
+
   if (!is_ip6)
     {
-      h ^= ((u64) ip0->src_address.as_u32 << 32) | ip0->dst_address.as_u32;
+      words[2] = (u64) ip0->src_address.as_u32 << 32 | ip0->dst_address.as_u32;
+      n_words = 3;
     }
   else
     {
       const ip6_header_t *ip6 = (const ip6_header_t *) ip0;
-      h ^= ip6->src_address.as_u64[0] ^ ip6->src_address.as_u64[1];
-      h = fastacl_mix64 (h);
-      h ^= ip6->dst_address.as_u64[0] ^ ip6->dst_address.as_u64[1];
+      words[2] = ip6->src_address.as_u64[0];
+      words[3] = ip6->src_address.as_u64[1];
+      words[4] = ip6->dst_address.as_u64[0];
+      words[5] = ip6->dst_address.as_u64[1];
+      n_words = 6;
     }
-  u32 cookie = (u32) fastacl_mix64 (h);
+  u32 cookie = (u32) fastacl_siphash24 (syn_cookie_key, words, n_words);
   return cookie ? cookie : 1;
 }
 
@@ -279,9 +332,13 @@ scrub_prepare_reply_l2 (vlib_buffer_t *b0, int is_l2)
 {
   if (!is_l2)
     {
-      if (b0->current_data < (i16) sizeof (ethernet_header_t))
+      i16 rewind = (i16) ethernet_buffer_header_size (b0);
+      if ((b0->flags & VNET_BUFFER_F_L2_HDR_OFFSET_VALID) &&
+	  b0->current_data > vnet_buffer (b0)->l2_hdr_offset)
+	rewind = (i16) (b0->current_data - vnet_buffer (b0)->l2_hdr_offset);
+      if (b0->current_data < rewind)
 	return 0;
-      vlib_buffer_advance (b0, -(i16) sizeof (ethernet_header_t));
+      vlib_buffer_advance (b0, -rewind);
     }
   ethernet_header_t *eth = vlib_buffer_get_current (b0);
   u8 tmp[6];
@@ -290,6 +347,18 @@ scrub_prepare_reply_l2 (vlib_buffer_t *b0, int is_l2)
   clib_memcpy_fast (eth->dst_address, tmp, 6);
   vnet_buffer (b0)->sw_if_index[VLIB_TX] = vnet_buffer (b0)->sw_if_index[VLIB_RX];
   return 1;
+}
+
+/* Replies are built in the first segment only: release any chained tail so stale
+ * payload is not sent after the reply. */
+static_always_inline void
+scrub_free_chain_tail (vlib_buffer_t *b0)
+{
+  if (PREDICT_TRUE (!(b0->flags & VLIB_BUFFER_NEXT_PRESENT)))
+    return;
+  vlib_buffer_free_one (vlib_get_main (), b0->next_buffer);
+  b0->flags &= ~(VLIB_BUFFER_NEXT_PRESENT | VLIB_BUFFER_TOTAL_LENGTH_VALID);
+  b0->total_length_not_including_first_buffer = 0;
 }
 
 static_always_inline u16
@@ -353,23 +422,34 @@ scrub_handle_syn_cookie (fastacl_main_t *fsm, fastacl_per_worker_t *pw, vlib_buf
   /* Case 1: Pure SYN from unverified client -> reply with cryptographic SYN-ACK cookie */
   if ((fl & (TCP_FLAG_SYN | TCP_FLAG_ACK)) == TCP_FLAG_SYN)
     {
-      u32 cookie = scrub_compute_syn_cookie (fsm->scrub.syn_cookie_secret, p->ip0, p->is_ip6,
-					     tcp->src_port, tcp->dst_port, epoch);
+      u32 cookie =
+	scrub_compute_syn_cookie (p->ip0, p->is_ip6, tcp->src_port, tcp->dst_port, epoch);
       u32 client_seq = clib_net_to_host_u32 (tcp->seq_number);
 
       if (!scrub_prepare_reply_l2 (b0, is_l2))
 	return FASTACL_SCRUB_DROP;
+      scrub_free_chain_tail (b0);
 
       /* Trim to minimal 20-byte TCP header (no options) for clean stateless SYN-ACK */
-      u16 ip_hdr_len = (u16) ((u8 *) p->l4 - (u8 *) p->ip0);
-      u16 new_ip_len = ip_hdr_len + FASTACL_L4_TCP_MIN_BYTES;
       u16 l2_len = (u16) ((u8 *) p->ip0 - (u8 *) vlib_buffer_get_current (b0));
-      b0->current_length = l2_len + new_ip_len;
-
-      if (!p->is_ip6)
-	p->ip0->length = clib_host_to_net_u16 (new_ip_len);
+      if (p->is_ip6)
+	{
+	  /* The reply carries no extension headers: move the trimmed TCP header
+	   * to directly follow the fixed IPv6 header. */
+	  clib_memmove (((ip6_header_t *) p->ip0) + 1, p->l4, FASTACL_L4_TCP_MIN_BYTES);
+	  tcp = (tcp_header_t *) (((ip6_header_t *) p->ip0) + 1);
+	  ((ip6_header_t *) p->ip0)->protocol = IP_PROTOCOL_TCP;
+	  ((ip6_header_t *) p->ip0)->payload_length =
+	    clib_host_to_net_u16 (FASTACL_L4_TCP_MIN_BYTES);
+	  b0->current_length = l2_len + sizeof (ip6_header_t) + FASTACL_L4_TCP_MIN_BYTES;
+	}
       else
-	((ip6_header_t *) p->ip0)->payload_length = clib_host_to_net_u16 (FASTACL_L4_TCP_MIN_BYTES);
+	{
+	  u16 ip_hdr_len = (u16) ((u8 *) p->l4 - (u8 *) p->ip0);
+	  u16 new_ip_len = ip_hdr_len + FASTACL_L4_TCP_MIN_BYTES;
+	  p->ip0->length = clib_host_to_net_u16 (new_ip_len);
+	  b0->current_length = l2_len + new_ip_len;
+	}
 
       scrub_swap_ip_addrs (p->ip0, p->is_ip6);
 
@@ -397,11 +477,10 @@ scrub_handle_syn_cookie (fastacl_main_t *fsm, fastacl_per_worker_t *pw, vlib_buf
   if ((fl & (TCP_FLAG_ACK | TCP_FLAG_SYN | TCP_FLAG_RST)) == TCP_FLAG_ACK)
     {
       u32 got_ack = clib_net_to_host_u32 (tcp->ack_number);
-      u32 expect_cur = scrub_compute_syn_cookie (fsm->scrub.syn_cookie_secret, p->ip0, p->is_ip6,
-						 tcp->src_port, tcp->dst_port, epoch);
-      u32 expect_prev =
-	scrub_compute_syn_cookie (fsm->scrub.syn_cookie_secret, p->ip0, p->is_ip6, tcp->src_port,
-				  tcp->dst_port, epoch ? epoch - 1 : 0);
+      u32 expect_cur =
+	scrub_compute_syn_cookie (p->ip0, p->is_ip6, tcp->src_port, tcp->dst_port, epoch);
+      u32 expect_prev = scrub_compute_syn_cookie (p->ip0, p->is_ip6, tcp->src_port, tcp->dst_port,
+						  epoch ? epoch - 1 : 0);
 
       if (got_ack == expect_cur + 1 || got_ack == expect_prev + 1)
 	{
@@ -411,16 +490,27 @@ scrub_handle_syn_cookie (fastacl_main_t *fsm, fastacl_per_worker_t *pw, vlib_buf
 	  /* Send clean RST so client reconnects immediately with verified IP (no seq offset) */
 	  if (!scrub_prepare_reply_l2 (b0, is_l2))
 	    return FASTACL_SCRUB_DROP;
+	  scrub_free_chain_tail (b0);
 
-	  u16 ip_hdr_len = (u16) ((u8 *) p->l4 - (u8 *) p->ip0);
-	  u16 new_ip_len = ip_hdr_len + FASTACL_L4_TCP_MIN_BYTES;
 	  u16 l2_len = (u16) ((u8 *) p->ip0 - (u8 *) vlib_buffer_get_current (b0));
-	  b0->current_length = l2_len + new_ip_len;
-	  if (!p->is_ip6)
-	    p->ip0->length = clib_host_to_net_u16 (new_ip_len);
+	  if (p->is_ip6)
+	    {
+	      /* The reply carries no extension headers: move the trimmed TCP header
+	       * to directly follow the fixed IPv6 header. */
+	      clib_memmove (((ip6_header_t *) p->ip0) + 1, p->l4, FASTACL_L4_TCP_MIN_BYTES);
+	      tcp = (tcp_header_t *) (((ip6_header_t *) p->ip0) + 1);
+	      ((ip6_header_t *) p->ip0)->protocol = IP_PROTOCOL_TCP;
+	      ((ip6_header_t *) p->ip0)->payload_length =
+		clib_host_to_net_u16 (FASTACL_L4_TCP_MIN_BYTES);
+	      b0->current_length = l2_len + sizeof (ip6_header_t) + FASTACL_L4_TCP_MIN_BYTES;
+	    }
 	  else
-	    ((ip6_header_t *) p->ip0)->payload_length =
-	      clib_host_to_net_u16 (FASTACL_L4_TCP_MIN_BYTES);
+	    {
+	      u16 ip_hdr_len = (u16) ((u8 *) p->l4 - (u8 *) p->ip0);
+	      u16 new_ip_len = ip_hdr_len + FASTACL_L4_TCP_MIN_BYTES;
+	      p->ip0->length = clib_host_to_net_u16 (new_ip_len);
+	      b0->current_length = l2_len + new_ip_len;
+	    }
 
 	  scrub_swap_ip_addrs (p->ip0, p->is_ip6);
 
@@ -467,9 +557,19 @@ scrub_handle_dns_tc (fastacl_per_worker_t *pw, vlib_buffer_t *b0, const fastacl_
   if (!scrub_prepare_reply_l2 (b0, is_l2))
     return FASTACL_SCRUB_DROP;
 
+  udp_header_t *udp = (udp_header_t *) p->l4;
+  if (PREDICT_FALSE (p->is_ip6 && (b0->flags & VLIB_BUFFER_NEXT_PRESENT)))
+    {
+      /* The mandatory IPv6 UDP checksum below covers the first segment only: end
+       * the (truncated anyway) reply there. */
+      scrub_free_chain_tail (b0);
+      ((ip6_header_t *) p->ip0)->payload_length =
+	clib_host_to_net_u16 (p->pkt_len - sizeof (ip6_header_t));
+      udp->length = clib_host_to_net_u16 (p->l4_bytes);
+    }
+
   scrub_swap_ip_addrs (p->ip0, p->is_ip6);
 
-  udp_header_t *udp = (udp_header_t *) p->l4;
   u16 tmp_port = udp->src_port;
   udp->src_port = udp->dst_port;
   udp->dst_port = tmp_port;
@@ -527,7 +627,7 @@ scrub_handle_udp_knock (fastacl_main_t *fsm, fastacl_per_worker_t *pw, const fas
 
 fastacl_scrub_verdict_t
 fastacl_scrub_active_check (fastacl_main_t *fsm, fastacl_per_worker_t *pw, vlib_buffer_t *b0,
-			    const fastacl_parsed_t *p, int is_l2, f64 now)
+			    const fastacl_parsed_t *p, int is_l2, f64 now, u32 *n_tunnelled)
 {
   u64 src_hash = fastacl_src_key_hash (p->ip0, p->is_ip6, 0x243f6a8885a308d3ULL);
   if (src_hash == 0)
@@ -538,11 +638,21 @@ fastacl_scrub_active_check (fastacl_main_t *fsm, fastacl_per_worker_t *pw, vlib_
 
   if (fsm->scrub.syn_cookie_enabled && p->pkt_proto == IP_PROTOCOL_TCP &&
       scrub_dst_in_scope (fsm, fsm->scrub.syn_dst_ipset_id, p))
-    return scrub_handle_syn_cookie (fsm, pw, b0, p, is_l2, src_hash, now);
+    {
+      /* Replies rewrite the inner headers only, so a tunnelled client would never
+       * get a usable one: leave its packets to the rules. */
+      if (!p->decapped)
+	return scrub_handle_syn_cookie (fsm, pw, b0, p, is_l2, src_hash, now);
+      (*n_tunnelled)++;
+    }
 
   if (fsm->scrub.dns_tc_enabled && p->pkt_proto == IP_PROTOCOL_UDP && p->l4_dst_port == 53 &&
       scrub_dst_in_scope (fsm, fsm->scrub.dns_dst_ipset_id, p))
-    return scrub_handle_dns_tc (pw, b0, p, is_l2);
+    {
+      if (!p->decapped)
+	return scrub_handle_dns_tc (pw, b0, p, is_l2);
+      (*n_tunnelled)++;
+    }
 
   if (fsm->scrub.udp_knock_enabled && p->pkt_proto == IP_PROTOCOL_UDP &&
       scrub_dst_in_scope (fsm, fsm->scrub.udp_knock_dst_ipset_id, p))

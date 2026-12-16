@@ -78,6 +78,170 @@ L2_SRC_MAC = "02:fe:00:00:01:01"
 L2_DST_MAC = "02:fe:00:00:01:02"
 L2_BRIDGE_DOMAIN = 10
 
+# Sanitizer support. Enabled by FASTACL_SANITIZE=1 in the
+# environment (set by tests/entrypoint.sh, which also passes
+# -DFASTACL_SANITIZE=ON to CMake). The plugin is then built with
+# AddressSanitizer+UBSan and this harness runs the VPP subprocess with
+# libasan preloaded plus the VA-layout workarounds a non-ASan VPP binary
+# needs: VPP's physmem pool is moved via a "physmem { base-addr }" config
+# stanza, and VPP's fixed SVM global region (0x130000000, inside the ASan
+# shadow gap) is moved by a preloaded interposition shim to 0x200000000000,
+# the same address VPP's own ASan builds use. The shim also unpoisons VPP's
+# mmap'd regions and disables the manual-poison API so VPP's heap stays
+# invisible to ASan (see _SVM_SHIM_SOURCE for details).
+
+
+def _env_flag(name: str) -> bool:
+    return os.environ.get(name, "0").strip().lower() in ("1", "true", "yes", "on")
+
+
+SANITIZER_RUN = _env_flag("FASTACL_SANITIZE")
+
+# VPP allocates its physmem page pool at a fixed VA that lands inside the
+# AddressSanitizer shadow gap; move it into free high VA space instead.
+SANITIZER_PHYSMEM_BASE_ADDR = "0x300000000000"
+# Memory caps for sanitizer runs. Uncapped, the ASan VPP reached about 15 GB RSS
+# (ASan shadow for VPP's large mappings) and exhausted the host. With these caps
+# the suite passes under "docker run --memory 8g". A test that sets its own
+# max-rules keeps it.
+SANITIZER_PHYSMEM_MAX_SIZE = "1G"
+SANITIZER_MAX_RULES = 200000
+# ASan options for the VPP subprocess only (leaks off: LSan needs ptrace and
+# VPP intentionally never frees; link-order check off: vpp is not ASan-built).
+# Stack-use-after-return off: VPP 25.10's process stack switch hands
+# &vm->asan_stack_save to __sanitizer_finish_switch_fiber, so ASan adopts a
+# word inside the main heap as the fake stack and every fake frame corrupts
+# dlmalloc metadata (tests/test_hardening_ttl_heap.py).
+SANITIZER_ASAN_OPTIONS = "detect_leaks=0:verify_asan_link_order=0:detect_stack_use_after_return=0"
+SANITIZER_UBSAN_OPTIONS = "print_stacktrace=1"
+
+# Log lines that indicate a sanitizer report; used to fail tests instead of
+# silently losing the report in vpp.log.
+SANITIZER_REPORT_MARKERS = (
+    "ERROR: AddressSanitizer",
+    "SUMMARY: AddressSanitizer",
+    "ERROR: LeakSanitizer",
+    "runtime error:",
+)
+
+_SVM_SHIM_SOURCE = """\
+#define _GNU_SOURCE
+#include <sys/mman.h>
+#include <sys/syscall.h>
+#include <unistd.h>
+#include <stddef.h>
+#include <stdint.h>
+
+/* Interposition shim for running a non-ASan-built VPP with
+ * libasan preloaded. Three jobs:
+ *
+ * 1. Move VPP's SVM global region from its fixed 0x130000000 base (inside the
+ *    ASan shadow gap) to 0x200000000000, the base VPP's own ASan builds use.
+ *
+ * 2. Unpoison the shadow for memory VPP maps itself. VPP allocates its heaps,
+ *    buffer pools and shared segments with mmap and never frees them; when
+ *    built with CLIB_SANITIZE_ADDR it unpoisons each mapping itself, but the
+ *    packaged VPP cannot. If ASan previously had a poisoned (freed) mapping
+ *    at a virtual address the kernel later hands to VPP, the stale shadow
+ *    makes ASan report false "unknown-crash" errors on VPP-heap memory.
+ *    Interposing mmap and unpoisoning successful mappings fixes that.
+ *
+ * 3. Disable the public manual-poison API (__asan_poison_memory_region) for
+ *    this process. Compiling the plugin with -fsanitize=address makes gcc
+ *    define __SANITIZE_ADDRESS__, which auto-enables CLIB_SANITIZE_ADDR in
+ *    VPP's inline headers compiled into the plugin: vec/pool code then
+ *    poisons the tails of vector allocations and freed pool slots. The
+ *    matching unpoison lives in libvppinfra, which the packaged build
+ *    compiles without sanitizers, so stale poison builds up and ASan aborts
+ *    on legitimate writes into the VPP heap. With poison disabled, VPP's
+ *    heap is invisible to ASan (stack, globals and libc malloc are still
+ *    fully checked), which is the documented model for this setup.
+ *
+ * mmap is resolved through the raw syscall so this never recurses into
+ * dlsym, and the unpoison is skipped for ranges outside the ASan
+ * application memory (writing the shadow gap would fault).
+ */
+extern void __asan_unpoison_memory_region (void *p, unsigned long size)
+  __attribute__ ((weak));
+
+void __asan_poison_memory_region (void *p, unsigned long size)
+{
+  (void) p;
+  (void) size;
+}
+
+static int
+asan_app_memory (void *p, size_t len)
+{
+  uintptr_t a = (uintptr_t) p, b = a + (uintptr_t) len;
+  if (b < a)
+    return 0; /* wrapped */
+  if (b <= 0x00007fff7fffUL) /* LowMem */
+    return 1;
+  if (a >= 0x10007fff8000UL && b <= 0x7fffffffffffUL) /* HighMem */
+    return 1;
+  return 0;
+}
+
+void *
+mmap (void *addr, size_t len, int prot, int flags, int fd, off_t off)
+{
+  void *p = (void *) syscall (SYS_mmap, addr, len, prot, flags, fd, off);
+  if (p != MAP_FAILED && __asan_unpoison_memory_region
+      && asan_app_memory (p, len))
+    __asan_unpoison_memory_region (p, len);
+  return p;
+}
+
+unsigned long svm_get_global_region_base_va (void) { return 0x200000000000UL; }
+"""
+
+
+def _gcc_print_file_name(name: str) -> str | None:
+    """Return gcc's absolute path for a runtime library, or None."""
+    try:
+        r = subprocess.run(
+            ["gcc", f"-print-file-name={name}"],
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    path = r.stdout.strip() if r.returncode == 0 else ""
+    return path if path and os.path.isfile(path) else None
+
+
+_svm_shim_dir: Path | None = None
+_svm_shim_file: str | None = None
+
+
+def _svm_shim_path() -> str | None:
+    """Build (once per process) and return the SVM base-address interposition shim."""
+    global _svm_shim_dir, _svm_shim_file
+    if _svm_shim_file is not None:
+        return _svm_shim_file or None
+    _svm_shim_file = ""
+    if shutil.which("gcc") is None:
+        return None
+    _svm_shim_dir = Path(tempfile.mkdtemp(prefix="fastacl-svm-shim-"))
+    src = _svm_shim_dir / "svm_shim.c"
+    obj = _svm_shim_dir / "svm_shim.so"
+    src.write_text(_SVM_SHIM_SOURCE, encoding="utf-8")
+    try:
+        r = subprocess.run(
+            ["gcc", "-shared", "-fPIC", "-o", str(obj), str(src)],
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if r.returncode != 0 or not obj.is_file():
+        return None
+    _svm_shim_file = str(obj)
+    return _svm_shim_file
+
 
 def find_build_dir() -> Path:
     """Locate the CMake build directory containing fastacl_plugin.so and fastacl.api.json."""
@@ -383,6 +547,9 @@ class VPPInstance:
         self.vpp: VPPApiClient | None = None
         self.stats: VPPStats | None = None
 
+        # Byte offset in vpp.log already inspected for sanitizer reports.
+        self._log_scan_pos = 0
+
         self.pg0: PGInterface | None = None
         self.pg1: PGInterface | None = None
         self.pg2: PGInterface | None = None
@@ -396,16 +563,24 @@ class VPPInstance:
 
     def _write_config(self) -> None:
         cpu_stanza = f"cpu {{\n  workers {self.workers}\n}}\n" if self.workers > 0 else ""
-        fastacl_block = f"fastacl {{\n{self.fastacl_stanza}\n}}\n" if self.fastacl_stanza else ""
+        fastacl_stanza = self.fastacl_stanza
+        if SANITIZER_RUN and "max-rules" not in fastacl_stanza:
+            fastacl_stanza += f"\n  max-rules {SANITIZER_MAX_RULES}"
+        fastacl_block = f"fastacl {{\n{fastacl_stanza}\n}}\n" if fastacl_stanza else ""
+        # Under ASan, VPP's default physmem base (0x1000000000) sits inside the
+        # shadow gap; the reservation silently fails and the buffer pools then
+        # map at 0x0 and die. Move the pool to free high VA space instead.
+        physmem_block = (
+            f"physmem {{\n  base-addr {SANITIZER_PHYSMEM_BASE_ADDR}\n  max-size {SANITIZER_PHYSMEM_MAX_SIZE}\n}}\n"
+            if SANITIZER_RUN
+            else ""
+        )
         conf = f"""\
 unix {{
   nodaemon
   cli-listen {self.cli_sock}
   runtime-dir {self.tmpdir / "run"}
   gid {os.getgid()}
-}}
-api-trace {{
-  on
 }}
 socksvr {{
   socket-name {self.api_sock}
@@ -420,7 +595,7 @@ memory {{
 buffers {{
   buffers-per-numa 16384
 }}
-{cpu_stanza}{fastacl_block}plugins {{
+{cpu_stanza}{physmem_block}{fastacl_block}plugins {{
   path {self.plugin_dir}
   plugin default {{ disable }}
   plugin fastacl_plugin.so {{ enable }}
@@ -428,13 +603,47 @@ buffers {{
 """
         self.vpp_conf.write_text(conf, encoding="utf-8")
 
+    def _sanitizer_vpp_env(self) -> dict[str, str] | None:
+        """Environment for the VPP subprocess when the sanitizer build is selected.
+
+        The preload and sanitizer options are passed to the vpp process only,
+        never to pytest itself.
+        """
+        if not SANITIZER_RUN:
+            return None
+        env = os.environ.copy()
+        preloads = []
+        shim = _svm_shim_path()
+        if not shim:
+            raise RuntimeError(
+                "FASTACL_SANITIZE=1 but the ASan interposition shim could not "
+                "be built (is gcc available?); VPP cannot start under ASan "
+                "without it"
+            )
+        preloads.append(shim)
+        libasan = os.environ.get("FASTACL_LIBASAN") or _gcc_print_file_name("libasan.so")
+        if libasan:
+            preloads.append(libasan)
+        if env.get("LD_PRELOAD"):
+            preloads.append(env["LD_PRELOAD"])
+        env["LD_PRELOAD"] = ":".join(preloads)
+        env.setdefault("ASAN_OPTIONS", SANITIZER_ASAN_OPTIONS)
+        env.setdefault("UBSAN_OPTIONS", SANITIZER_UBSAN_OPTIONS)
+        return env
+
     def start(self, timeout: float = 15.0) -> None:
         self._write_config()
+        # Under the sanitizers VPP startup (libasan init, workers) can be
+        # several times slower, especially with other Docker test suites
+        # loading the host; give the socket wait extra headroom then.
+        if SANITIZER_RUN:
+            timeout = max(timeout, 45.0)
         log_fh = open(self.vpp_log, "wb")
         self.proc = subprocess.Popen(
             ["vpp", "-c", str(self.vpp_conf)],
             stdout=log_fh,
             stderr=subprocess.STDOUT,
+            env=self._sanitizer_vpp_env(),
         )
         log_fh.close()
 
@@ -488,7 +697,40 @@ buffers {{
                     self.proc.wait(timeout=5.0)
             self.proc = None
 
+        # Scan the log for reports written since the last check before the
+        # tmpdir (and with it vpp.log) is deleted.
+        final_reports = self.new_sanitizer_reports()
+
         shutil.rmtree(self.tmpdir, ignore_errors=True)
+
+        if final_reports:
+            raise AssertionError(final_reports)
+
+    def new_sanitizer_reports(self) -> str:
+        """Return a description of sanitizer reports added to vpp.log since the
+        last call (empty string when none). Advances the scan position, so
+        successive calls only report new output."""
+        if not self.vpp_log.exists():
+            return ""
+        data = self.vpp_log.read_bytes()
+        fresh = data[self._log_scan_pos :]
+        self._log_scan_pos = len(data)
+        if not fresh:
+            return ""
+        lines = fresh.decode("utf-8", errors="replace").splitlines()
+        excerpts = []
+        for i, line in enumerate(lines):
+            if any(marker in line for marker in SANITIZER_REPORT_MARKERS):
+                excerpts.append("\n".join(lines[max(0, i - 2) : i + 9]))
+        if not excerpts:
+            return ""
+        return f"sanitizer report(s) in {self.vpp_log}:\n" + "\n---\n".join(excerpts)
+
+    def check_sanitizer_reports(self) -> None:
+        """Raise AssertionError if vpp.log gained sanitizer output since the last check."""
+        reports = self.new_sanitizer_reports()
+        if reports:
+            raise AssertionError(reports)
 
     def read_log(self) -> str:
         if self.vpp_log.exists():
@@ -573,15 +815,14 @@ buffers {{
         r = self.api.fastacl_rule_stats_set(enable=True)
         assert r.retval == 0
         self.api.fastacl_psample_enable(enable=False)
-        if self.pg0 is not None:
+        for pg, enable in ((self.pg0, True), (self.pg1, False), (self.pg2, True), (self.pg3, False)):
+            if pg is None:
+                continue
             r = self.api.fastacl_interface_enable_disable(
-                sw_if_index=self.pg0.sw_if_index, enable_disable=True
+                sw_if_index=pg.sw_if_index, enable_disable=enable
             )
             assert r.retval == 0
-        if self.pg2 is not None:
-            r = self.api.fastacl_interface_enable_disable(
-                sw_if_index=self.pg2.sw_if_index, enable_disable=True
-            )
+            r = self.api.fastacl_interface_scrub_set(sw_if_index=pg.sw_if_index, scrub_enable=True)
             assert r.retval == 0
 
     def wrap_l3(self, pkt: Packet) -> Packet:
@@ -602,24 +843,28 @@ buffers {{
         packets: Sequence[Packet] | Iterable[Packet],
         *,
         mode: str = "l3",
+        in_if: str | None = None,
         capture_if: str | None = None,
         filter_mac: bool = True,
         trace: bool = False,
         timeout: float = 5.0,
     ) -> list[Packet]:
-        """Inject packets into pg0 (l3) or pg2 (l2) and return packets captured on pg1/pg3 (or capture_if)."""
+        """Inject on pg0/pg2 and capture on pg1/pg3 by default.
+
+        Supply complete Ethernet frames when overriding the ingress interface.
+        """
         pkt_list = list(packets)
         if not pkt_list:
             return []
 
         if mode == "l3":
             assert self.pg0 is not None and self.pg1 is not None
-            in_if, out_if = self.pg0.name, capture_if or self.pg1.name
+            in_if, out_if = in_if or self.pg0.name, capture_if or self.pg1.name
             expected_dst_mac = L3_NEXTHOP_MAC.lower() if capture_if is None else None
             frames = [self.wrap_l3(p) for p in pkt_list]
         elif mode == "l2":
             assert self.pg2 is not None and self.pg3 is not None
-            in_if, out_if = self.pg2.name, capture_if or self.pg3.name
+            in_if, out_if = in_if or self.pg2.name, capture_if or self.pg3.name
             expected_dst_mac = L2_DST_MAC.lower() if capture_if is None else None
             frames = [self.wrap_l2(p) for p in pkt_list]
         else:

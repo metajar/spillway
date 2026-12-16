@@ -337,7 +337,6 @@ typedef struct
   u32 syn_dst_ipset_id;
   u32 dns_dst_ipset_id;
   u32 udp_knock_dst_ipset_id;
-  u32 syn_cookie_secret;
   u32 udp_knock_window_ms;
 } fastacl_scrub_cfg_t;
 
@@ -366,9 +365,12 @@ typedef struct
   ip4_header_t *ip0;
   u8 *l4;
   u16 l4_bytes;
+  u16 l3_avail;
+  u16 *outer_csum; /* outer UDP/GRE checksum covering a decapped ip0, or NULL */
   u8 pkt_proto;
   u8 is_ip6;
   u8 unparseable;
+  u8 decapped; /* ip0 is the inner header of a tunnelled packet */
   u8 pkt_ttl;
   u16 pkt_ip_id;
   u16 pkt_vlan_id;
@@ -393,7 +395,8 @@ typedef struct
   _ (SHADOW, "packets matched shadow (dry-run) rule")                                              \
   _ (REDIRECTED, "packets redirected or DSCP-remarked")                                            \
   _ (SCRUB_CHALLENGED, "packets answered with active scrub challenge")                             \
-  _ (SCRUB_DROPPED, "packets dropped by active scrub challenge")
+  _ (SCRUB_DROPPED, "packets dropped by active scrub challenge")                                   \
+  _ (SCRUB_TUNNELLED, "scrub challenge skipped (tunnelled)")
 
 typedef enum
 {

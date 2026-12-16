@@ -26,15 +26,39 @@ fastacl_config (vlib_main_t *vm, unformat_input_t *input)
   while (unformat_check_input (input) != UNFORMAT_END_OF_INPUT)
     {
       if (unformat (input, "tss-bihash-buckets %u", &buckets_val))
-	fsm->tss_buckets = clib_max (buckets_val, FASTACL_TSS_BUCKETS_MIN);
+	{
+	  if (buckets_val > FASTACL_TSS_BUCKETS_MAX)
+	    return clib_error_return (0, "tss-bihash-buckets exceeds %u", FASTACL_TSS_BUCKETS_MAX);
+	  fsm->tss_buckets = clib_max (buckets_val, FASTACL_TSS_BUCKETS_MIN);
+	}
+      else if (unformat (input, "max-rules %u", &fsm->max_rules))
+	{
+	  if (!fsm->max_rules)
+	    return clib_error_return (0, "max-rules must be positive");
+	}
+      else if (unformat (input, "max-tuples %u", &fsm->max_tuples))
+	{
+	  if (!fsm->max_tuples)
+	    return clib_error_return (0, "max-tuples must be positive");
+	}
+      else if (unformat (input, "max-ipset-entries %u", &fsm->max_ipset_entries))
+	{
+	  if (!fsm->max_ipset_entries)
+	    return clib_error_return (0, "max-ipset-entries must be positive");
+	}
+      else if (unformat (input, "tuple-memory %U", unformat_memory_size, &fsm->tuple_memory))
+	{
+	  if (!fsm->tuple_memory)
+	    return clib_error_return (0, "tuple-memory must be positive");
+	}
       else if (unformat (input, "tuple-merge on"))
 	fsm->tuple_merge = 1;
       else if (unformat (input, "tuple-merge off"))
 	fsm->tuple_merge = 0;
       else if (unformat (input, "tss-bihash-memory-mb %u", &memory_mb_val))
 	vlib_log_warn (fsm->log_class, "tss-bihash-memory-mb is accepted for configuration "
-				       "compatibility and has no effect: the classifier tables "
-				       "allocate from the VPP main heap");
+				       "compatibility and has no effect: tuple-memory limits the "
+				       "classifier tables");
       else if (unformat_skip_white_space (input) &&
 	       unformat_check_input (input) == UNFORMAT_END_OF_INPUT)
 	break;
@@ -57,6 +81,9 @@ fastacl_init (vlib_main_t *vm)
   fsm->tuple_by_mask = hash_create_mem (0, sizeof (fastacl_tuple_mask_t), sizeof (uword));
 
   fsm->tss_buckets = FASTACL_TSS_BUCKETS_DEFAULT;
+  fsm->max_rules = 1024 * 1024;
+  fsm->max_tuples = 256;
+  fsm->max_ipset_entries = 1024 * 1024;
   fsm->tuple_merge = FASTACL_TUPLE_MERGE_DEFAULT;
   fsm->rule_stats_enabled = 1;
 
@@ -100,7 +127,10 @@ static void
 fastacl_psample_close_all (fastacl_main_t *fsm)
 {
   fsm->psample_enabled = 0;
+  /* A worker may be mid-send on a per-worker socket: quiesce before closing. */
+  vlib_worker_thread_barrier_sync (fsm->vlib_main);
   foreach_fastacl_per_worker (pw, fsm) { fastacl_psample_worker_close (&pw->psample); }
+  vlib_worker_thread_barrier_release (fsm->vlib_main);
 }
 
 static int
@@ -109,7 +139,10 @@ fastacl_psample_open_all (fastacl_main_t *fsm)
   foreach_fastacl_per_worker (pw, fsm)
   {
     if (fastacl_psample_worker_open (&pw->psample) < 0)
-      return VNET_API_ERROR_SYSCALL_ERROR_1;
+      {
+	fastacl_psample_close_all (fsm);
+	return VNET_API_ERROR_SYSCALL_ERROR_1;
+      }
   }
 
   fsm->psample_enabled = 1;
@@ -216,13 +249,54 @@ fastacl_interface_enable_disable (u32 sw_if_index, int enable_disable)
   return fastacl_interface_apply_arcs (fsm, sw_if_index, enable_disable);
 }
 
+static void
+fastacl_interface_scrub_set_locked (u32 sw_if_index, int scrub_enable)
+{
+  fastacl_main_t *fsm = &fastacl_main;
+
+  if (clib_bitmap_get (fsm->scrub_disabled_interfaces, sw_if_index) != !scrub_enable)
+    fsm->scrub_disabled_interfaces =
+      clib_bitmap_set (fsm->scrub_disabled_interfaces, sw_if_index, !scrub_enable);
+}
+
+void
+fastacl_interface_scrub_set (u32 sw_if_index, int scrub_enable)
+{
+  fastacl_main_t *fsm = &fastacl_main;
+
+  /* Workers read this bitmap from the packet path: a set can reallocate it. */
+  vlib_worker_thread_barrier_sync (fsm->vlib_main);
+  fastacl_interface_scrub_set_locked (sw_if_index, scrub_enable);
+  vlib_worker_thread_barrier_release (fsm->vlib_main);
+}
+
 static clib_error_t *
 fastacl_sw_interface_add_del (vnet_main_t *vnm, u32 sw_if_index, u32 is_add)
 {
   fastacl_main_t *fsm = &fastacl_main;
 
   if (!is_add)
-    fsm->enabled_interfaces = clib_bitmap_set (fsm->enabled_interfaces, sw_if_index, 0);
+    {
+      vlib_main_t *vm = vlib_get_main ();
+      fastacl_rule_t *rule;
+      vlib_worker_thread_barrier_sync (vm);
+      fsm->enabled_interfaces = clib_bitmap_set (fsm->enabled_interfaces, sw_if_index, 0);
+      fastacl_interface_scrub_set_locked (sw_if_index, 1);
+
+      /* A redirect must not follow a reused interface index or fall back to routing.
+       * Reinsert to refresh the action cached in singleton classifier entries. */
+      pool_foreach (rule, fsm->rules)
+	{
+	  if (rule->action.type != FASTACL_ACTION_TYPE_REDIRECT ||
+	      rule->action.redirect_sw_if_index != sw_if_index)
+	    continue;
+	  fastacl_tss_remove_rule (fsm, rule->index);
+	  rule->action.type = FASTACL_ACTION_TYPE_DROP;
+	  rule->action.redirect_sw_if_index = ~0u;
+	  fastacl_tss_insert_rule (fsm, rule->index);
+	}
+      vlib_worker_thread_barrier_release (vm);
+    }
 
   return 0;
 }

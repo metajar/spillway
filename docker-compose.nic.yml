@@ -1,0 +1,18 @@
+# SPDX-License-Identifier: Apache-2.0
+# Gives VPP network interfaces of the host. Write interfaces.vpp first, see
+# "Attach network interfaces" in pubhtml/docs/quickstart.html, then run:
+#   docker compose -f docker-compose.yml -f docker-compose.nic.yml up -d --build
+
+services:
+  spillway:
+    network_mode: host
+    ports: !reset []
+    environment:
+      FASTACL_UI_HOST: "127.0.0.1"
+    volumes:
+      - type: bind
+        source: ./interfaces.vpp
+        target: /etc/vpp/interfaces.vpp
+        read_only: true
+        bind:
+          create_host_path: false

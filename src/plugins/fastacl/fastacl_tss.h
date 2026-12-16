@@ -7,9 +7,32 @@
 #define __included_fastacl_tss_h__
 
 #include <vppinfra/bihash_24_8.h>
+/* Per-variant bihash bucket layout, frozen where each header defines it: the
+ * config macros are redefined by the next bihash include, but the tuple heap
+ * headroom check needs the per-variant values. */
+enum
+{
+  FASTACL_TSS_24_8_KVP_PER_PAGE = BIHASH_KVP_PER_PAGE,
+  FASTACL_TSS_24_8_KVP_AT_BUCKET_LEVEL = BIHASH_KVP_AT_BUCKET_LEVEL,
+};
 #include <vppinfra/bihash_40_8.h>
+enum
+{
+  FASTACL_TSS_40_8_KVP_PER_PAGE = BIHASH_KVP_PER_PAGE,
+  FASTACL_TSS_40_8_KVP_AT_BUCKET_LEVEL = BIHASH_KVP_AT_BUCKET_LEVEL,
+};
 #include <vppinfra/bihash_8_8.h>
+enum
+{
+  FASTACL_TSS_8_8_KVP_PER_PAGE = BIHASH_KVP_PER_PAGE,
+  FASTACL_TSS_8_8_KVP_AT_BUCKET_LEVEL = BIHASH_KVP_AT_BUCKET_LEVEL,
+};
 #include <vppinfra/bihash_16_8.h>
+enum
+{
+  FASTACL_TSS_16_8_KVP_PER_PAGE = BIHASH_KVP_PER_PAGE,
+  FASTACL_TSS_16_8_KVP_AT_BUCKET_LEVEL = BIHASH_KVP_AT_BUCKET_LEVEL,
+};
 #include <vppinfra/bihash_template.h>
 #include <fastacl/fastacl_types.h>
 
@@ -18,6 +41,48 @@
 #define FASTACL_TM_ADDR_DELTA	    4
 #define FASTACL_TM_SPLIT_THRESHOLD  16
 #define FASTACL_TUPLE_MERGE_DEFAULT 1
+#define FASTACL_TSS_BUCKETS_MAX	    (1024 * 1024)
+/* Key-value slots of value pages charged per rule in a tuple's bihash, on top of
+ * the table.  A page has 4 or 7 slots and may hold a single rule; splitting a
+ * full page doubles it and keeps the old one.  Freed pages are only reused in
+ * the same bihash, so a tuple stays charged for the most rules it has held.
+ * Measured with 50k rules in 1024 and 65536 buckets: at most 4 slots per rule. */
+#define FASTACL_TSS_SLOTS_PER_RULE 8
+/* The rule and IP set budget is the main-heap size minus VPP's usage at
+ * startup, GROWTH_SLACK and a floor, the larger of FLOOR_MIN and 1/8 of the
+ * heap.  The slack is for what VPP allocates afterwards: interfaces, routes,
+ * the API trace and plugins' lazy setup.  The most seen on 25.10 and 26.06 was
+ * 30 MiB, from creating four pg interfaces.  A large FIB needs a larger heap,
+ * since it is not counted. */
+#define FASTACL_TUPLE_HEAP_GROWTH_SLACK (32ULL << 20)
+#define FASTACL_TUPLE_HEAP_FLOOR_MIN	(32ULL << 20)
+/* Main-heap cost of one tuple beside its table: the pool slot, with room for the
+ * pool to grow, the name, the mask index and the index vectors. */
+#define FASTACL_TUPLE_HEAP_BYTES (4 * sizeof (fastacl_tuple_t) + 512)
+/* Main-heap cost of one rule, plus WORKER_HEAP_BYTES per thread (workers + 1).
+ * Measured on 25.10 and 26.06 with 20k-50k rules, 0 and 4 workers: about
+ * 750 + 64 per thread at most while live (rule pool, chain and per-worker
+ * vectors), 565 + 64 per thread retained after single deletes.  Margin for pool
+ * and vector reallocation: about 2x on the base and the per-thread cost, 1.8x
+ * on the retained base. */
+#define FASTACL_RULE_HEAP_BYTES		 1536
+#define FASTACL_RULE_HEAP_RETAINED_BYTES 1024
+#define FASTACL_RULE_WORKER_HEAP_BYTES	 128
+/* Main-heap cost of one IP set entry.  Measured on 25.10 and 26.06 with up to
+ * 140k entries: at most 52 bytes (IPv4) and 88 (IPv6), and up to 73 and 110 per
+ * remaining entry after deletes, before the hash shrinks.  An entry add is
+ * admitted at LIVE_BYTES plus the exact size of the table a resize would add.
+ * A rule add sees the higher HEAP_BYTES, which also holds the next resize (a
+ * doubled table is at most 43 bytes per entry). */
+#define FASTACL_IPSET_ENTRY_LIVE_BYTES 128
+#define FASTACL_IPSET_ENTRY_HEAP_BYTES 192
+/* Main-heap cost of one hash (a set has one per prefix length in use), kept
+ * until the set is flushed: 64 slots of 16 bytes, headers and the bitmap. */
+#define FASTACL_IPSET_TABLE_HEAP_BYTES 2048
+/* Main heap a growing API reply queue has to leave free, in one block. */
+#define FASTACL_REPLY_HEAP_RESERVE (16ULL << 20)
+/* Value pages a bihash allocates at a time (BIIHASH_MIN_ALLOC_LOG2_PAGES). */
+#define FASTACL_TSS_VALUE_CHUNK_PAGES 1024
 
 typedef struct
 {
@@ -85,6 +150,9 @@ typedef struct
   u8 *hash_name;
   u8 width;
   u8 hash_initialized;
+  clib_mem_heap_t *heap;
+  u32 peak_rules;     /* most rules held at once */
+  uword memory_bytes; /* charged against tuple-memory */
   u32 *chain_indices;
   u32 n_rules;
   fastacl_rule_t bound;
@@ -263,6 +331,11 @@ fastacl_u32_vec_remove_value (u32 **pv, u32 value)
 }
 
 void fastacl_tss_clear (fastacl_main_t *fsm);
+u8 *format_fastacl_memory (u8 *s, va_list *args);
+int fastacl_tss_rule_fits (fastacl_main_t *fsm, const fastacl_match_t *match);
+int fastacl_heap_vec_reserve (u8 **v, uword n_bytes);
+int fastacl_ipset_entry_fits (fastacl_main_t *fsm, uword *table);
+void fastacl_ipset_shrink_prepare (uword *table);
 void fastacl_tss_insert_rule (fastacl_main_t *fsm, u32 rule_index);
 void fastacl_tss_finalize (fastacl_main_t *fsm);
 void fastacl_tuple_chain_stats (fastacl_main_t *fsm, const fastacl_tuple_t *t, u32 *n_chains,

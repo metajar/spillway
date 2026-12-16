@@ -1,0 +1,162 @@
+{
+  "version": 2,
+  "ipsets": [
+    {
+      "name": "zulu-servers",
+      "is_ip6": false,
+      "entries": [
+        "198.51.100.0/24"
+      ]
+    },
+    {
+      "name": "alpha-attackers",
+      "is_ip6": false,
+      "entries": [
+        "203.0.113.7/32",
+        "203.0.113.8/32"
+      ]
+    }
+  ],
+  "rules": [
+    {
+      "order": 10,
+      "match": {
+        "ip_version": 4,
+        "dst": null,
+        "src": null,
+        "proto": 6,
+        "dst_port": null,
+        "src_port": null,
+        "either_port": null,
+        "icmp_type": null,
+        "icmp_code": null,
+        "tcp_flags": null,
+        "pkt_len": null,
+        "dscp": null,
+        "fragment": null,
+        "offsets": [],
+        "dst_ipset_id": 0,
+        "src_ipset_id": null,
+        "ttl": null,
+        "ip_id": null,
+        "vlan": null,
+        "substr": null,
+        "substr_max_depth": 0,
+        "negate_flags": 0,
+        "negate": []
+      },
+      "action": {
+        "type": "drop",
+        "shadow": false,
+        "set_dscp": null,
+        "sample_ratio": 0,
+        "sample_group": 0,
+        "rate_pps": 0,
+        "rate_bps": 0,
+        "burst_packets": 0,
+        "burst_bytes": 0,
+        "per_src_pps": 0,
+        "per_src_burst": 0,
+        "redirect_sw_if_index": null,
+        "ttl_sec": 0
+      }
+    },
+    {
+      "order": 20,
+      "match": {
+        "ip_version": 4,
+        "dst": null,
+        "src": null,
+        "proto": null,
+        "dst_port": null,
+        "src_port": null,
+        "either_port": null,
+        "icmp_type": null,
+        "icmp_code": null,
+        "tcp_flags": null,
+        "pkt_len": null,
+        "dscp": null,
+        "fragment": null,
+        "offsets": [],
+        "dst_ipset_id": null,
+        "src_ipset_id": 1,
+        "ttl": null,
+        "ip_id": null,
+        "vlan": null,
+        "substr": null,
+        "substr_max_depth": 0,
+        "negate_flags": 0,
+        "negate": []
+      },
+      "action": {
+        "type": "drop",
+        "shadow": false,
+        "set_dscp": null,
+        "sample_ratio": 0,
+        "sample_group": 0,
+        "rate_pps": 0,
+        "rate_bps": 0,
+        "burst_packets": 0,
+        "burst_bytes": 0,
+        "per_src_pps": 0,
+        "per_src_burst": 0,
+        "redirect_sw_if_index": null,
+        "ttl_sec": 0
+      }
+    },
+    {
+      "order": 30,
+      "match": {
+        "ip_version": 4,
+        "dst": "192.0.2.0/24",
+        "src": null,
+        "proto": null,
+        "dst_port": null,
+        "src_port": null,
+        "either_port": null,
+        "icmp_type": null,
+        "icmp_code": null,
+        "tcp_flags": null,
+        "pkt_len": null,
+        "dscp": null,
+        "fragment": null,
+        "offsets": [],
+        "dst_ipset_id": null,
+        "src_ipset_id": null,
+        "ttl": null,
+        "ip_id": null,
+        "vlan": null,
+        "substr": null,
+        "substr_max_depth": 0,
+        "negate_flags": 0,
+        "negate": []
+      },
+      "action": {
+        "type": "drop",
+        "shadow": false,
+        "set_dscp": null,
+        "sample_ratio": 0,
+        "sample_group": 0,
+        "rate_pps": 0,
+        "rate_bps": 0,
+        "burst_packets": 0,
+        "burst_bytes": 0,
+        "per_src_pps": 0,
+        "per_src_burst": 0,
+        "redirect_sw_if_index": null,
+        "ttl_sec": 0
+      }
+    }
+  ],
+  "scrub": {
+    "syn_cookie_enabled": false,
+    "dns_tc_enabled": false,
+    "udp_knock_enabled": false,
+    "tunnel_decap_enabled": false,
+    "verified_ttl_sec": 300,
+    "syn_dst_ipset_id": 0,
+    "dns_dst_ipset_id": 1,
+    "udp_knock_dst_ipset_id": null,
+    "udp_knock_window_ms": 5000
+  }
+}

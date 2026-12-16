@@ -14,24 +14,27 @@ ________
 
 Spillway (built on the ``fastacl`` primitives from FastACL — Community Edition
 under the Apache License 2.0, retaining the ``fastacl`` VPP plugin/CLI/API
-interface) filters packets against an RFC 8955/8956 FlowSpec rule set at
-line rate. It is built for volumetric DDoS mitigation, where the rule count is
-large, the rules change while traffic is running, and the interesting decision
-is almost always "drop this".
+interface) filters packets against an RFC 8955/8956 FlowSpec rule set. It is
+built for volumetric DDoS mitigation, where the rule count is large, the rules
+change while traffic is running, and the interesting decision is almost always
+"drop this".
 
 Rules are classified by Tuple Space Search, so per-packet cost scales with the
 number of distinct *mask shapes* in the rule set rather than with the number of
-rules: a million rules that share two shapes cost the same two hash probes as
-two rules would. The filter runs on both the routed and the bridged path from a
-single datapath, and matched packets can be mirrored to Linux over the kernel
-psample channel before the action is applied, so a rule can show what it
-dropped.
+rules, as long as the hash key covers the whole match: such rules that share two
+shapes cost two hash probes, however many there are. The filter runs on both the
+routed and the bridged path from a single datapath, and matched packets can be
+mirrored to Linux over the kernel psample channel before the action is applied,
+so a rule can show what it dropped.
 
 Maturity level
 ______________
 
-Production. The drop path sustains 100 GbE line rate with a million rules loaded in
-the project's hardware lab.
+Release 1.0, not yet tested on physical NICs. The FastACL — Community Edition
+documentation reports 100 GbE line rate with a million rules for the original plugin;
+Spillway has not repeated that. In containers on a shared virtual machine, VPP 25.10
+dropped 10.1, 19.7 and 36.2 million packets per second with 1, 2 and 4 workers and
+10,000 rules, with packets from VPP's own packet generator.
 
 Features
 ________
@@ -73,7 +76,8 @@ determines the match resolve in the probe alone; rules that produce the same
 key -- same prefix and protocol, differing only in port ranges, TCP flags,
 pkt-len, DSCP or fragment bits -- form a chain that a matching packet walks,
 re-checking those fields per member. ``deepest`` is the worst-case walk length
-for that shape, and the number to watch once shape count is under control.
+for that shape, and the number to watch once shape count is under control. Port rules for
+one host form such a chain, so use one rule with a port range where you can.
 
 TupleMerge
 ~~~~~~~~~~
@@ -91,7 +95,9 @@ ACL plugin splits one: the prefix field whose lengths spread most among the
 chain's rules is set halfway between their shortest and longest, or, when they
 all share one mask, that mask is relaxed by a smaller step (/32 to /29, /25-/31
 by 2, /9-/24 by 1); the rules it covers move to that tuple, and a split that
-would not tighten the tuple is skipped. A chain that stays long is re-examined
+would not tighten the tuple is skipped. Many /128 rules in one IPv6 /64 cannot be split
+this way and stay one chain: use an IP set, or ``tuple-merge off``. A chain that stays
+long is re-examined
 only each time its length past 16 doubles, so inserts stay cheap. Tuples are
 probed in order of the best rule each holds, and the probe stops once the
 current match outranks every remaining tuple.
@@ -157,8 +163,8 @@ traverse ``l2-input-ip4``/``l2-input-ip6`` and ``fastacl-filter-l2`` runs:
     vpp# set interface l2 xconnect TenGigabitEthernet0/0/1 TenGigabitEthernet0/0/0
     vpp# set interface state TenGigabitEthernet0/0/0 up
     vpp# set interface state TenGigabitEthernet0/0/1 up
-    vpp# set interface fastacl TenGigabitEthernet0/0/0
-    vpp# set interface fastacl TenGigabitEthernet0/0/1
+    vpp# set interface fastacl TenGigabitEthernet0/0/0 enable scrub on
+    vpp# set interface fastacl TenGigabitEthernet0/0/1 enable scrub off
 
 Routed -- the interface carries an IP address, so packets traverse
 ``ip4-unicast``/``ip6-unicast`` and ``fastacl-filter`` runs:
@@ -169,9 +175,30 @@ Routed -- the interface carries an IP address, so packets traverse
     vpp# set interface state TenGigabitEthernet0/0/0 up
     vpp# set interface fastacl TenGigabitEthernet0/0/0
 
-The ``set interface fastacl`` line is identical in both; the arc that stays
-dormant costs nothing. An interface moved between a bridge domain and a routed
-configuration starts using the other node with no change to the filter.
+Both paths use ``set interface fastacl <interface> [enable|disable] [scrub {on|off}]``.
+The scrub flag defaults to on and controls active challenges on received packets,
+not rule filtering. In a two-port setup, set ``scrub off`` on the server-facing
+port to keep filtering return traffic without challenging it. The scrub option
+alone changes only that flag; with neither option, the command enables fastacl.
+Save the interface commands in your VPP startup exec script to reapply the flags
+on restart. While the web UI has an interface switched on, it undoes
+``set interface fastacl <interface> disable`` within about 2 seconds; switch the
+interface off in the web UI instead.
+
+With ``tunnel-decap`` on, packets whose inner headers were classified are not
+answered with SYN cookies or DNS truncation: a reply would rewrite only the inner
+headers and could not reach a tunnelled client. They go to the rules instead and
+are counted as "scrub challenge skipped (tunnelled)". UDP knock, which sends
+nothing back, still applies to them.
+
+SYN cookies are keyed with random bytes that the kernel gives when they are first
+enabled, and which are kept until VPP exits. If the kernel cannot give any yet,
+early after boot, enabling SYN cookies fails with an error and changes nothing.
+VPP stops a startup exec script at the first line that fails, so put
+``fastacl scrub syn-cookie on`` last, after the rules and interfaces.
+
+Set the L2 mode before enabling fastacl. If you change the L2 mode later,
+disable and re-enable fastacl on the interface to restore the L2 feature.
 
 Configuration
 _____________
@@ -183,11 +210,13 @@ _____________
     }
 
 TupleMerge is the default; ``tuple-merge off`` selects plain Tuple Space Search. ``tss-bihash-buckets`` is allocated per rule shape, so raise it for very large
-rule sets; a million-rule table runs ``1048576``. Values below ``1024`` are
+rule sets; the maximum is ``1048576``. Values below ``1024`` are
 clamped up.
 
 The settings outside the ``fastacl`` stanza matter as much as the ones inside
-it. A 32-worker ConnectX-7 box carrying a million rules at 100 GbE runs:
+it. The values below are from the FastACL — Community Edition documentation, which
+reports them for a 32-worker ConnectX-7 host with a million rules at 100 GbE.
+Spillway has not tested them on physical NICs:
 
 ::
 
@@ -217,32 +246,95 @@ it. A 32-worker ConnectX-7 box carrying a million rules at 100 GbE runs:
 
 ``num-rx-desc`` matters more than it looks. Large RX buffers evict the rule
 table from the last-level cache, which turns every per-rule counter write into
-a cache miss; 4096 measures an order of magnitude less ingress loss than 8192
-at a million rules, and 2048 measures the same as 4096 with less burst
+a cache miss; FastACL reports an order of magnitude less ingress loss with 4096 than
+with 8192 at a million rules, and the same with 2048 as with 4096 but less burst
 headroom. This is a recommendation, not a plugin default -- nothing in the
 plugin sets it.
 
 ``statseg`` holds the per-rule counters, so ``size`` must cover
-``rules x (workers + 1) x 16`` bytes.
+``rules x (workers + 1) x 16`` bytes. The counters grow by half at a time and are
+copied, so allow 2.5 times that; a rule whose counters do not fit is refused with
+``TABLE_TOO_BIG``.
 
-``main-heap-size`` has to cover the classifier as well as VPP's own needs. The
-bihash templates set ``BIHASH_USE_HEAP``, so every tuple's table allocates from
-the main heap rather than reserving its own region. 2 MB heap pages are worth
-setting; 4 KB pages cost measurably more TLB pressure on a table this size.
+Leave ``api-trace`` off in production: remove the ``api-trace { on }`` stanza that
+VPP's packaged ``startup.conf`` carries. While it is on, VPP keeps a copy of every
+binary API message in the main heap, so automation that adds and deletes rules
+in batches fills the heap the classifier's budget was measured against: about
+3,000 batches of 1,000 rules fill a 1 GB heap. With tracing off the heap stays
+flat.
+
+The classifier has two memory limits, one per kind of memory. Whatever does not
+fit is refused with ``TABLE_TOO_BIG`` and changes nothing; what was installed
+before keeps matching. ``show fastacl memory`` prints both limits and what is used.
+
+**The main heap** holds the rules and the IP sets. They share a budget measured
+once at startup: ``main-heap-size`` less what VPP already uses, 32 MB for later
+growth, and a floor of 32 MB or one eighth of the heap, whichever is larger. It
+therefore depends on the other plugins loaded and the worker count, and is logged
+(``show logging``, "heap budget"). Routes added later are not counted, so size
+the heap for a large FIB on top.
+
+Each rule counts 1536 bytes plus 128 per thread (workers plus one), and each
+tuple about 3 KB beside its table. An IP set entry counts 128 bytes when entries
+are added and 192 when rules are, plus 2 KB for each prefix length in a set. A
+set's hash doubles when it is three quarters full, and the old and new tables
+exist at once, so the entry that triggers it also needs room for the new table:
+32 bytes per slot of the old one, for example 32 MB at 786,432 entries of one
+prefix length. Deleting single rules returns only part of their charge; deleting
+all rules returns all of it.
+
+**The tuple tables** live outside the main heap, each in a mapping of its own,
+because freed tables would fragment a shared heap until no table fits. All of
+them together may take ``tuple-memory`` bytes:
+
+::
+
+    fastacl {
+      tuple-memory 2G
+    }
+
+The default is as much again as the main-heap budget, so it grows with
+``main-heap-size``. Allow for both when sizing a host or a container: VPP can use
+up to ``main-heap-size`` plus ``tuple-memory``. Each tuple counts its hash table
+(about 7.6 MB for an IPv4 single-prefix shape at the default 65536 buckets) and
+128 to 384 bytes per rule, for the most rules it has held. Memory is only taken as
+a table is written, and returned when the tuple goes.
+
+The mappings are large in address space, so leave ``vm.overcommit_memory`` at 0 or
+1; where the system refuses a mapping, the rule is refused with
+``TABLE_TOO_BIG``. 2 MB pages are worth having; 4 KB pages cost measurably more
+TLB pressure on a table this size. With ``main-heap-page-size 2M`` the tables ask
+for transparent huge pages, which needs
+``/sys/kernel/mm/transparent_hugepage/enabled`` at ``madvise`` or ``always``; they
+take none of the pages reserved in ``vm.nr_hugepages``.
+
+As an example, with only fastacl loaded, the default ``tuple-memory`` and
+``tuple-merge off``, a 256 MB heap holds about 97,000 rules in one tuple, or 20
+single-prefix tuples, without workers; with 2 workers, 72,000 rules or 17 tuples.
+Before any IP sets, the default ``max-rules`` of 1048576 needs a main heap of
+about 2 GB without workers and 7 GB with 31.
 
 ``rss { ipv4 ipv6 }`` is not optional for dual-stack work. Without ``ipv6`` in
 the list the NIC hashes IPv6 to a single queue and the whole family lands on
 one worker.
 
+A batch add installs every entry it can. If any entry is refused because the
+rule or tuple tables are full, the reply is ``TABLE_TOO_BIG`` and ``n_added``
+counts the rules installed. Duplicate entries are skipped with ``retval`` 0 and a
+short ``n_added``.
+
+Rules with a TTL are removed by a sweep that runs once a second. Each sweep stops
+the workers once, however many rules expire in it, and clears the per-source
+rate-limit buckets once if any expired rule used them.
+
 CLI configuration
 _________________
 
-The mutating commands are a debug convenience. They are not synchronized
-against the worker threads, so using them while traffic is running can corrupt
-the classifier; each prints a warning when workers are configured. The binary
-API is the control plane -- VPP dispatches its handlers under the worker
-barrier -- and is what automation should use. The ``show`` commands are
-read-only and safe at any time.
+VPP's CLI dispatcher holds the worker barrier while it runs a command that is
+not marked mp-safe, and none of the ``fastacl`` commands are, so the mutating
+commands are synchronized against the worker threads, like the binary API
+handlers. Automation should still prefer the binary API. The ``show`` commands
+are read-only and safe at any time.
 
 Arm the filter on an interface, then add rules:
 
@@ -286,10 +378,23 @@ ________________
 ::
 
     vpp# show fastacl rules
+    vpp# show fastacl rules start 10000 count 500
     vpp# show fastacl aggregate-counters
+    vpp# show fastacl memory
     vpp# show fastacl tuples
     vpp# show fastacl interface
     vpp# clear fastacl counters
+
+``show fastacl rules`` prints at most 10000 rules, in match order, and then says
+how many are left and how to show them: ``start`` is a position in that order,
+from 0. ``show fastacl sampling`` stops after 10000 rules as well.
+
+Over the binary API, list the rules with ``fastacl_rule_get``: send cursor 0,
+then the cursor of each reply for as long as it returns ``EAGAIN`` (-165). Rules
+added or deleted between two calls may or may not be seen. ``fastacl_rule_dump``
+sends every rule at once, and what the client has not read yet queues in the main
+heap. If that would leave less than 16 MB in one block, the dump ends early, and
+only a warning in ``show logging`` says so; do not use it for large tables.
 
 Per-rule counters are exported through the stats segment, so an external
 collector can read them without the binary API or CLI scraping:

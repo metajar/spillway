@@ -35,6 +35,7 @@ struct fastacl_main_t_
   u32 rule_gen_len;
 
   uword *enabled_interfaces;
+  uword *scrub_disabled_interfaces;
 
   u8 psample_enabled;
   u32 n_sample_rules;
@@ -52,6 +53,12 @@ struct fastacl_main_t_
   fastacl_scrub_cfg_t scrub;
 
   u32 tss_buckets;
+  u32 max_rules;
+  u32 max_tuples;
+  u32 max_ipset_entries;
+  uword tuple_memory; /* bytes all tuple tables may take */
+  u32 n_ipset_entries;
+  u32 n_ipset_tables;
   u8 rule_stats_enabled;
   u8 tss_bulk_mode;
   u8 tuple_merge;
@@ -92,8 +99,8 @@ int fastacl_psample_send (fastacl_psample_worker_t *w, u32 group, u32 rate, u32 
 int fastacl_rule_check (const fastacl_match_t *match, const fastacl_action_t *action);
 int fastacl_rule_add (u32 order, const fastacl_match_t *match, const fastacl_action_t *action,
 		      u32 *rule_index_out);
-u32 fastacl_rule_add_batch (const u32 *orders, const fastacl_match_t *matches,
-			    const fastacl_action_t *actions, u32 count);
+int fastacl_rule_add_batch (const u32 *orders, const fastacl_match_t *matches,
+			    const fastacl_action_t *actions, u32 count, u32 *n_added_out);
 int fastacl_rule_del (u32 rule_index);
 int fastacl_rule_del_all (void);
 void fastacl_clear_counters (void);
@@ -108,11 +115,13 @@ void fastacl_scrub_counters_sum (fastacl_main_t *fsm, u64 *policed, u64 *per_src
 
 void fastacl_per_worker_rule_vecs_validate (fastacl_main_t *fsm, u32 max_index);
 void fastacl_per_worker_rule_reset (fastacl_main_t *fsm, u32 rule_index);
+void fastacl_per_worker_rule_reset_all (fastacl_main_t *fsm);
 void fastacl_rule_gen_bump (fastacl_main_t *fsm, u32 rule_index);
 u64 fastacl_rule_gen_get (fastacl_main_t *fsm, u32 rule_index);
 void fastacl_per_worker_rule_sample_sum (fastacl_main_t *fsm, u32 rule_index, u64 *sampled,
 					 u64 *missed);
 
 int fastacl_interface_enable_disable (u32 sw_if_index, int enable_disable);
+void fastacl_interface_scrub_set (u32 sw_if_index, int scrub_enable);
 
 #endif

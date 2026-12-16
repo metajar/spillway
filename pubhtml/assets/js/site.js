@@ -52,14 +52,14 @@ document.querySelectorAll("[data-copy]").forEach((btn) => {
 // 4. 60-Second Quickstart Mode Switcher
 const QS_MODES = {
   demo: {
-    cmd: "git clone https://github.com/metajar/spillway.git && cd spillway\npython3 -m webui --backend mock --demo --user admin --password changeme",
-    note: "Zero VPP or DPDK install required — opens live simulator at <code>http://127.0.0.1:8080</code> with active counters, rules, VIPs, and Packet Lab.",
+    cmd: "git clone https://github.com/metajar/spillway.git && cd spillway\npython3 -m webui --backend mock --demo --host 127.0.0.1 --user admin --password changeme",
+    note: "Zero VPP or DPDK install required — opens live simulator at <code>http://127.0.0.1:8080</code> with active counters, rules, VIPs, and Packet Lab. Without <code>--host 127.0.0.1</code> it is reachable from the network over plain HTTP, so put a TLS proxy in front.",
     linkHref: "docs/quickstart.html#demo-mode",
     linkLabel: "Full Demo Guide →",
   },
   docker: {
-    cmd: "git clone https://github.com/metajar/spillway.git && cd spillway\nFASTACL_UI_BACKEND=mock docker compose up --build",
-    note: "Runs the all-in-one container with <code>FD.io VPP</code> + <code>GoBGP v4.12.0</code> (TCP/179) + <code>Spillway Web UI</code> (port 8080). Drop <code>FASTACL_UI_BACKEND=mock</code> for live VPP.",
+    cmd: "git clone https://github.com/metajar/spillway.git && cd spillway\nFASTACL_UI_BACKEND=mock FASTACL_UI_PASS=replace-with-strong-password docker compose up --build",
+    note: "Builds and runs the all-in-one container with <code>FD.io VPP</code> + <code>GoBGP v4.12.0</code> (TCP/179) + <code>Spillway Web UI</code> (port 8080). With <code>mock</code>, the Web UI uses the simulator. Leave it out for live VPP.",
     linkHref: "docs/quickstart.html#docker-compose",
     linkLabel: "Docker & GoBGP Setup →",
   },
@@ -67,7 +67,7 @@ const QS_MODES = {
     cmd: "cmake -S . -B build -DCMAKE_BUILD_TYPE=Release\nmake -C build -j\"$(nproc)\"\n# Load build/lib/vpp_plugins/fastacl_plugin.so in /etc/vpp/startup.conf",
     note: "Out-of-tree C plugin build against <code>VPP 25.10</code> or <code>26.06</code> dev headers + <code>libnl-genl-3-dev</code> for kernel psample.",
     linkHref: "docs/quickstart.html#build-vpp",
-    linkLabel: "Bare-Metal 100G Build →",
+    linkLabel: "Bare-Metal Build →",
   },
 };
 
@@ -110,16 +110,16 @@ const PACKET_CASES = {
     verdictClass: "verdict-drop",
     lookup: "1 probe + 1b payload check",
     engine: "FlowSpec + Bit Offset + psample 1:1000",
-    cli: "fastacl rule add order 20 dst 198.51.100.0/24 proto 17 src-port 53 pkt-len 512-65535 offset payload 2 bit 0 len 1 value 0x1 action drop sample 1000",
+    cli: "fastacl rule add order 20 dst 198.51.100.0/24 proto 17 src-port 53 pkt-len 512-65535 offset payload 2.0 bits 1 value 0x1 action drop sample 1000",
     flowLabel: "UDP/53 QR=1 · 1,420B reflection",
   },
   syn: {
     track: "challenge",
     verdict: "SYN-ACK COOKIE → Verify",
     verdictClass: "verdict-challenge",
-    lookup: "Stateless HMAC cookie",
+    lookup: "Stateless keyed cookie",
     engine: "Active L4 Scrub (C data plane)",
-    cli: "fastacl scrub syn-cookie enable verified-ttl 300 dst-set @edge-vips",
+    cli: 'PUT /api/scrub\n{"syn_cookie_enabled":true,"verified_ttl_sec":300,"syn_dst_ipset_id":1}',
     flowLabel: "TCP SYN → 198.51.100.10:443 (spoofed src)",
   },
   ntp: {
@@ -222,10 +222,10 @@ const PLATES = {
     src: "assets/screenshots/webui-ipsets.png",
     title: "Named IP Sets & Threat Feed Subscriptions",
     badge: "Tab 03 · O(prefix lengths)",
-    desc: "Manage dynamic IPv4/IPv6 prefix sets referenced as @set-name inside FlowSpec rules, and sync Spamhaus DROP, FireHOL netsets, or air-gapped inline CIDR lists automatically.",
+    desc: "Manage dynamic IPv4/IPv6 prefix sets referenced by name inside FlowSpec rules, and sync Spamhaus DROP, FireHOL netsets, or air-gapped inline CIDR lists automatically.",
   },
   bgp: {
-    src: "assets/screenshots/webui-vips-bgp.png",
+    src: "assets/screenshots/webui-vips-bgp.png?v=1.0",
     title: "Protected VIPs, Autonomous Incident Timeline & Live GoBGP",
     badge: "Tab 04 · GoBGP v4.12.0",
     desc: "Per-VIP PPS/BPS/drop-ratio anomaly detection triggers SYN cookies, auto-policers, and GoBGP unicast diversion routes — with 1-click Resolve & Withdraw and RFC 8955/8956 FlowSpec announcement.",
@@ -237,10 +237,10 @@ const PLATES = {
     desc: "Evaluate synthetic or raw Ethernet/IP hex packets against the live ruleset with L3/L4/Payload byte highlighting, or diff attack vs clean payload samples to synthesize 1-click Shadow Offset rules.",
   },
   engine: {
-    src: "assets/screenshots/webui-engine.png",
-    title: "Classifier Tuples, Snapshots, NIC rte_flow Offload & Cluster Admin",
+    src: "assets/screenshots/webui-engine.png?v=1.0",
+    title: "Classifier Tuples, Snapshots, NIC Offload Requests & Cluster Admin",
     badge: "Tab 06 · Fleet & RBAC",
-    desc: "Inspect live TupleMerge hash shapes (show fastacl tuples), toggle per-rule stats & psample, promote eligible 5-tuple drops to DPDK NIC silicon, take rollback snapshots, sync multi-node fleets, and audit RBAC actions.",
+    desc: "Inspect live TupleMerge hash shapes (show fastacl tuples), toggle per-rule stats & psample, take rollback snapshots, sync multi-node fleets, and audit RBAC actions. NIC offload requests are only recorded; all rules run in software.",
   },
 };
 

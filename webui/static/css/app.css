@@ -1101,6 +1101,10 @@ input:focus, select:focus, textarea:focus {
   border-radius: var(--radius);
 }
 
+.recovery-panel { margin: 24px 28px 0; }
+.recovery-alert { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 10px; margin-top: 0; }
+.recovery-panel > * + * { margin-top: 12px; }
+
 .datapath-banner-flow {
   display: flex;
   align-items: center;
@@ -1795,6 +1799,7 @@ input:focus, select:focus, textarea:focus {
   .login-frame { grid-template-columns: 1fr; }
   .telemetry-strip { padding: 14px 16px; }
   .tab-panel { padding: 16px; }
+  .recovery-panel { margin: 16px 16px 0; }
   .builder-top-grid, .form-grid-2, .form-grid-3 { grid-template-columns: 1fr; }
   .bitmask-8 { grid-template-columns: repeat(4, minmax(0, 1fr)); }
 }

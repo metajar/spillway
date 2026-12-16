@@ -14,7 +14,14 @@ echo "==> VPP version:"
 dpkg-query -W -f='  vpp ${Version}\n' vpp
 
 echo "==> Building Spillway from ${SRC_DIR} into ${BUILD_DIR}"
-cmake -S "${SRC_DIR}" -B "${BUILD_DIR}" -G Ninja -DCMAKE_BUILD_TYPE=Release
+CMAKE_ARGS=(-G Ninja -DCMAKE_BUILD_TYPE=Release)
+case "${FASTACL_SANITIZE:-0}" in
+  1|true|TRUE|yes|YES|on|ON)
+    CMAKE_ARGS+=(-DFASTACL_SANITIZE=ON)
+    echo "==> Sanitizer build enabled (ASan+UBSan); FASTACL_SANITIZE stays exported for vpp_harness"
+    ;;
+esac
+cmake -S "${SRC_DIR}" -B "${BUILD_DIR}" "${CMAKE_ARGS[@]}"
 cmake --build "${BUILD_DIR}" -j"$(nproc)"
 
 export FASTACL_BUILD_DIR="${BUILD_DIR}"

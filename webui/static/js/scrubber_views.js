@@ -3,7 +3,7 @@
 // Snapshots/Rollback, NIC Hardware Offload, Multi-Node Cluster Sync, RBAC, and Audit Log.
 
 import { api } from "./api.js";
-import { copyToClipboard, escapeHtml, fmtBps, fmtCount, fmtPps, fmtTime } from "./format.js";
+import { TCP_BITS, copyToClipboard, escapeHtml, fmtBps, fmtCount, fmtPps, fmtTime } from "./format.js";
 
 export class ScrubberViews {
   constructor({ onMutated, confirm, toast }) {
@@ -11,6 +11,7 @@ export class ScrubberViews {
     this.confirm = confirm;
     this.toast = toast;
     this.lastSuggestedRule = null;
+    this.scrubDirty = false;
     this._bindAll();
   }
 
@@ -27,6 +28,9 @@ export class ScrubberViews {
   // =========================================================================
 
   _bindScrubbing() {
+    document.getElementById("scrub-config-form")?.addEventListener("input", () => {
+      this.scrubDirty = true;
+    });
     document.getElementById("scrub-config-form")?.addEventListener("submit", async (e) => {
       e.preventDefault();
       const payload = {
@@ -42,6 +46,7 @@ export class ScrubberViews {
       };
       try {
         await api.setScrub(payload);
+        this.scrubDirty = false;
         this.toast("Active scrubbing configuration saved", "success");
         await this.refreshScrub();
         await this.onMutated();
@@ -70,17 +75,22 @@ export class ScrubberViews {
     ]) {
       const sel = document.getElementById(id);
       if (sel) {
+        const unsaved = sel.value;
         sel.innerHTML = setOpts;
-        sel.value = cfg[key] === null || cfg[key] === undefined ? "" : String(cfg[key]);
+        const saved = cfg[key] === null || cfg[key] === undefined ? "" : String(cfg[key]);
+        sel.value = this.scrubDirty ? unsaved : saved;
       }
     }
 
-    document.getElementById("sc-syn-cookie").checked = !!cfg.syn_cookie_enabled;
-    document.getElementById("sc-dns-tc").checked = !!cfg.dns_tc_enabled;
-    document.getElementById("sc-udp-knock").checked = !!cfg.udp_knock_enabled;
-    document.getElementById("sc-tunnel-decap").checked = !!cfg.tunnel_decap_enabled;
-    document.getElementById("sc-verified-ttl").value = String(cfg.verified_ttl_sec ?? 300);
-    document.getElementById("sc-knock-window").value = String(cfg.udp_knock_window_ms ?? 5000);
+    // Polling must not revert edits that have not been applied yet.
+    if (!this.scrubDirty) {
+      document.getElementById("sc-syn-cookie").checked = !!cfg.syn_cookie_enabled;
+      document.getElementById("sc-dns-tc").checked = !!cfg.dns_tc_enabled;
+      document.getElementById("sc-udp-knock").checked = !!cfg.udp_knock_enabled;
+      document.getElementById("sc-tunnel-decap").checked = !!cfg.tunnel_decap_enabled;
+      document.getElementById("sc-verified-ttl").value = String(cfg.verified_ttl_sec ?? 300);
+      document.getElementById("sc-knock-window").value = String(cfg.udp_knock_window_ms ?? 5000);
+    }
 
     const metrics = [
       ["SYN Challenges", fmtCount(c.syn_challenges_sent)],
@@ -157,6 +167,7 @@ export class ScrubberViews {
       const clrBtn = e.target.closest("[data-ipset-clear]");
       if (clrBtn) {
         const sid = Number(clrBtn.dataset.ipsetClear);
+        if (!(await this.confirm("Clear IP Set", `Remove every prefix from IP set #${sid}? Rules that reference it will stop matching them.`))) return;
         try {
           await api.clearIpset(sid);
           this.toast("IP set cleared", "success");
@@ -213,6 +224,7 @@ export class ScrubberViews {
           await this.onMutated();
         } catch (err) {
           this.toast(err.message, "error");
+          await this.refreshIpsetsAndFeeds().catch(() => {});
         } finally {
           syncBtn.disabled = false;
         }
@@ -221,6 +233,7 @@ export class ScrubberViews {
       const delBtn = e.target.closest("[data-feed-del]");
       if (delBtn) {
         const fid = Number(delBtn.dataset.feedDel);
+        if (!(await this.confirm("Delete Threat Feed", `Delete threat feed #${fid}?`))) return;
         try {
           await api.deleteFeed(fid);
           this.toast("Threat feed deleted", "success");
@@ -242,6 +255,8 @@ export class ScrubberViews {
       if (!sets.length) {
         tbody.innerHTML = `<tr><td colspan="5" class="empty-cell">No named IP sets created yet.</td></tr>`;
       } else {
+        const typed = [...tbody.querySelectorAll("input")].filter((i) => i.value || i === document.activeElement);
+        const focusedId = document.activeElement?.id;
         tbody.innerHTML = sets
           .map((s) => {
             const entries = s.entries || [];
@@ -273,6 +288,13 @@ export class ScrubberViews {
             </tr>`;
           })
           .join("");
+        // Polling re-renders the table; keep what the user is typing.
+        for (const old of typed) {
+          const input = document.getElementById(old.id);
+          if (!input) continue;
+          input.value = old.value;
+          if (old.id === focusedId) input.focus();
+        }
       }
     }
 
@@ -348,6 +370,7 @@ export class ScrubberViews {
     document.getElementById("vips-tbody")?.addEventListener("click", async (e) => {
       const delBtn = e.target.closest("[data-vip-del]");
       if (delBtn) {
+        if (!(await this.confirm("Delete VIP Profile", "Stop protecting this VIP and delete its profile?"))) return;
         try {
           await api.deleteVip(Number(delBtn.dataset.vipDel));
           this.toast("VIP profile removed", "success");
@@ -376,6 +399,7 @@ export class ScrubberViews {
     document.getElementById("incidents-tbody")?.addEventListener("click", async (e) => {
       const resBtn = e.target.closest("[data-inc-resolve]");
       if (!resBtn) return;
+      if (!(await this.confirm("Resolve Incident", "Withdraw the rules and BGP announcements installed for this incident?"))) return;
       try {
         const res = await api.resolveIncident(Number(resBtn.dataset.incResolve));
         this.toast(`Incident resolved (${res.removed_rules.length} auto-rule(s) withdrawn)`, "success");
@@ -421,6 +445,7 @@ export class ScrubberViews {
     document.getElementById("bgp-peers-tbody")?.addEventListener("click", async (e) => {
       const delBtn = e.target.closest("[data-bgp-del]");
       if (delBtn) {
+        if (!(await this.confirm("Delete GoBGP Neighbor", "Remove this neighbor? Its BGP session will be torn down."))) return;
         try {
           await api.deleteBgpPeer(Number(delBtn.dataset.bgpDel));
           this.toast("GoBGP neighbor removed", "success");
@@ -467,6 +492,7 @@ export class ScrubberViews {
         this.toast("Enter a prefix to announce or withdraw", "error");
         return;
       }
+      if (action === "withdraw" && !(await this.confirm("Withdraw Route", `Stop announcing ${prefix} to BGP peers?`))) return;
       try {
         await api.bgpDivert({ prefix, next_hop, community, target_peer_ids, action });
         const scopeTxt = target_peer_ids.length ? `${target_peer_ids.length} selected peer(s)` : "all peers";
@@ -576,7 +602,11 @@ export class ScrubberViews {
         if (dport) match.dst_port = dport;
         if (sport) match.src_port = sport;
         if (pktlen) match.pkt_len = pktlen;
-        if (tcpflags) match.tcp_flags = tcpflags;
+        if (tcpflags) {
+          // "=S" is exactly SYN among the six classic flags; "S" only requires SYN to be set.
+          const value = TCP_BITS.reduce((v, b) => (tcpflags.includes(b.name[0]) ? v | b.bit : v), 0);
+          match.tcp_flags = { value, mask: tcpflags.startsWith("=") ? 0x3f : value };
+        }
         if (dscp !== "") match.dscp = Number(dscp);
 
         if (!Object.keys(match).length) {
@@ -624,8 +654,10 @@ export class ScrubberViews {
     document.getElementById("gobgp-flowspec-tbody")?.addEventListener("click", async (e) => {
       const wBtn = e.target.closest("[data-fs-withdraw]");
       if (!wBtn) return;
+      // Read before the dialog: a poll may replace the table meanwhile.
+      const ruleObj = JSON.parse(wBtn.dataset.fsWithdraw);
+      if (!(await this.confirm("Withdraw FlowSpec Route", "Withdraw this route from BGP peers and remove any linked VPP rules?"))) return;
       try {
-        const ruleObj = JSON.parse(wBtn.dataset.fsWithdraw);
         const res = await api.bgpFlowspecWithdraw(ruleObj);
         const localCnt = res.removed_local_rules?.length || 0;
         this.toast(
@@ -986,6 +1018,8 @@ export class ScrubberViews {
       e.preventDefault();
       const name = document.getElementById("snap-name").value.trim();
       const note = document.getElementById("snap-note").value.trim();
+      const btn = e.target.querySelector('[type="submit"]');
+      btn.disabled = true;
       try {
         await api.createSnapshot(name || `snap-${Date.now()}`, note);
         document.getElementById("snap-name").value = "";
@@ -994,6 +1028,8 @@ export class ScrubberViews {
         await this.refreshAdminPanels();
       } catch (err) {
         this.toast(err.message, "error");
+      } finally {
+        btn.disabled = false;
       }
     });
 
@@ -1005,7 +1041,11 @@ export class ScrubberViews {
         if (!ok) return;
         try {
           const res = await api.restoreSnapshot(sid);
-          this.toast(`Rolled back to "${res.snapshot}" (${res.restored_rules} rules)`, "success");
+          const held = res.quarantined ? `; ${res.quarantined} quarantined, see Recovery` : "";
+          const orders = (res.skipped_policers || []).map((r) => r.order);
+          const skipped = orders.length ? `; automatic policers left out: order ${orders.join(", ")}` : "";
+          this.toast(`Rolled back to "${res.snapshot}" (${res.restored_rules} rules${held}${skipped})`,
+                     res.quarantined ? "error" : skipped ? "info" : "success");
           await this.onMutated();
           await this.refreshAdminPanels();
         } catch (err) {
@@ -1015,6 +1055,7 @@ export class ScrubberViews {
       }
       const delBtn = e.target.closest("[data-snap-del]");
       if (delBtn) {
+        if (!(await this.confirm("Delete Snapshot", `Delete snapshot #${delBtn.dataset.snapDel}? It cannot be restored afterwards.`))) return;
         try {
           await api.deleteSnapshot(Number(delBtn.dataset.snapDel));
           this.toast("Snapshot deleted", "success");
@@ -1039,8 +1080,12 @@ export class ScrubberViews {
       const pBtn = e.target.closest("[data-offload-promote]");
       if (pBtn) {
         try {
-          await api.promoteOffload(Number(pBtn.dataset.offloadPromote), {});
-          this.toast("Promoted rule to NIC rte_flow offload", "success");
+          const result = await api.promoteOffload(Number(pBtn.dataset.offloadPromote));
+          if (result.offloaded) {
+            this.toast("Rule offloaded to the NIC", "success");
+          } else {
+            this.toast(result.reason, "info");
+          }
           await this.refreshAdminPanels();
         } catch (err) {
           this.toast(err.message, "error");
@@ -1051,7 +1096,7 @@ export class ScrubberViews {
       if (dBtn) {
         try {
           await api.demoteOffload(Number(dBtn.dataset.offloadDemote));
-          this.toast("Demoted rule back to software VPP", "info");
+          this.toast("Offload request cleared", "info");
           await this.refreshAdminPanels();
         } catch (err) {
           this.toast(err.message, "error");
@@ -1077,9 +1122,16 @@ export class ScrubberViews {
     });
 
     document.getElementById("cluster-sync-btn")?.addEventListener("click", async () => {
+      if (!(await this.confirm("Sync Fleet", "Overwrite the rules, IP sets and scrub config of every peer node with this node's?"))) return;
       try {
         const res = await api.syncCluster();
-        this.toast(`Cluster sync completed across ${res.pushed_nodes} node(s)`, "success");
+        const failed = (res.results || []).filter((r) => !r.ok);
+        if (failed.length) {
+          const why = failed.map((r) => `${r.node} (${r.status})`).join("; ");
+          this.toast(`Cluster sync failed on ${failed.length} of ${res.pushed_nodes} node(s): ${why}`, "error");
+        } else {
+          this.toast(`Cluster sync completed across ${res.pushed_nodes} node(s)`, "success");
+        }
         await this.refreshAdminPanels();
       } catch (err) {
         this.toast(err.message, "error");
@@ -1089,6 +1141,7 @@ export class ScrubberViews {
     document.getElementById("cluster-tbody")?.addEventListener("click", async (e) => {
       const delBtn = e.target.closest("[data-cn-del]");
       if (delBtn) {
+        if (!(await this.confirm("Remove Cluster Node", "Remove this node from fleet sync?"))) return;
         try {
           await api.deleteClusterNode(Number(delBtn.dataset.cnDel));
           this.toast("Cluster node removed", "success");
@@ -1105,7 +1158,7 @@ export class ScrubberViews {
         await api.saveUser({
           username: document.getElementById("u-name").value.trim(),
           password: document.getElementById("u-pass").value,
-          role: document.getElementById("u-role").value,
+          ...(document.getElementById("u-role").value ? { role: document.getElementById("u-role").value } : {}),
         });
         document.getElementById("user-form").reset();
         this.toast("User account saved", "success");
@@ -1118,6 +1171,7 @@ export class ScrubberViews {
     document.getElementById("users-tbody")?.addEventListener("click", async (e) => {
       const delBtn = e.target.closest("[data-user-del]");
       if (delBtn) {
+        if (!(await this.confirm("Delete User", `Delete user account ${delBtn.dataset.userDel}?`))) return;
         try {
           await api.deleteUser(delBtn.dataset.userDel);
           this.toast("User deleted", "success");
@@ -1149,6 +1203,7 @@ export class ScrubberViews {
     document.getElementById("tokens-tbody")?.addEventListener("click", async (e) => {
       const delBtn = e.target.closest("[data-tok-del]");
       if (delBtn) {
+        if (!(await this.confirm("Revoke API Token", "Revoke this token? Clients using it will lose access."))) return;
         try {
           await api.deleteToken(Number(delBtn.dataset.tokDel));
           this.toast("API token revoked", "success");
@@ -1195,23 +1250,27 @@ export class ScrubberViews {
       const rows = offRes.rules || [];
       otbody.innerHTML = rows.length
         ? rows
-            .map(
-              (r) => `
+            .map((r) => {
+              const requested = r.status === "requested";
+              const label = r.offloaded ? "Offloaded (NIC)"
+                : requested ? "Requested — running in software"
+                : r.eligible ? "Eligible — running in software" : "Software only";
+              return `
             <tr>
               <td class="mono">#${r.rule_index} (order ${r.order})</td>
-              <td><span class="stamp ${r.offloaded ? "stamp-permit" : r.eligible ? "stamp-v4" : "stamp-neutral"}">${r.offloaded ? "Offloaded (NIC)" : r.eligible ? "Eligible" : "CPU Only"}</span></td>
-              <td class="mono">${escapeHtml(r.cli_cmd || r.reason)}</td>
+              <td><span class="stamp ${r.offloaded ? "stamp-permit" : r.eligible ? "stamp-v4" : "stamp-neutral"}">${label}</span></td>
+              <td>${escapeHtml(r.reason)}</td>
               <td class="num">
                 ${
-                  r.offloaded
-                    ? `<button type="button" class="btn btn-secondary btn-xs" data-offload-demote="${r.rule_index}">Demote</button>`
+                  r.offloaded || requested
+                    ? `<button type="button" class="btn btn-secondary btn-xs" data-offload-demote="${r.rule_index}">${r.offloaded ? "Demote" : "Clear request"}</button>`
                     : r.eligible
-                      ? `<button type="button" class="btn btn-primary btn-xs" data-offload-promote="${r.rule_index}">Promote to NIC</button>`
+                      ? `<button type="button" class="btn btn-primary btn-xs" data-offload-promote="${r.rule_index}">Request offload</button>`
                       : ""
                 }
               </td>
-            </tr>`
-            )
+            </tr>`;
+            })
             .join("")
         : `<tr><td colspan="4" class="empty-cell">No rules installed.</td></tr>`;
     }
@@ -1284,8 +1343,9 @@ export class ScrubberViews {
               .join("")
           : `<tr><td colspan="3" class="empty-cell">No API tokens issued.</td></tr>`;
       }
-    } catch {
+    } catch (err) {
       // Non-admin role: leave RBAC panel empty
+      if (err.status !== 403) throw err;
     }
   }
 }

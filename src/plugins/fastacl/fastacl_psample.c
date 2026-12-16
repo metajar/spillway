@@ -25,8 +25,8 @@ fa_nl_resolve_psample (u16 *family_id, u32 *group_id)
     goto done;
 
   int group = genl_ctrl_resolve_grp (sk, FASTACL_PSAMPLE_FAMILY, FASTACL_PSAMPLE_GROUP);
-  if (group < 0 || group > FASTACL_NL_MAX_MCAST_GROUP)
-    goto done;
+  if (group < 1 || group > FASTACL_NL_MAX_MCAST_GROUP)
+    goto done; /* id 0 would make the nl_groups bitmask shift undefined */
 
   *family_id = (u16) family;
   *group_id = (u32) group;

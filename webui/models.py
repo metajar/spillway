@@ -6,8 +6,9 @@ from __future__ import annotations
 import ipaddress
 import re
 import shlex
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any
+from urllib.parse import urlsplit
 
 # Match flags matching src/plugins/fastacl/fastacl_types.h
 MATCH_DST_PREFIX = 1 << 0
@@ -106,17 +107,62 @@ ACTION_CODE_TO_NAME = {
 
 U32_MAX = (1 << 32) - 1
 U64_MAX = (1 << 64) - 1
+MAX_IMPORT_CHARS = 1024 * 1024
+MAX_IMPORT_ITEMS = 4096
+MAX_CLI_LINE_CHARS = 16 * 1024
 
 
 class ValidationError(ValueError):
     """Raised when a rule specification or CLI command is invalid."""
 
 
+def _check_keys(data: dict[str, Any], allowed: Any, name: str) -> None:
+    for key in data:
+        if key not in allowed:
+            raise ValidationError(f"Unknown {name} field: {str(key)[:80]!r}")
+
+
+def _has_value(value: Any) -> bool:
+    return value is not None and (not isinstance(value, str) or bool(value.strip()))
+
+
+def _bounded_text(value: Any, name: str, limit: int) -> str:
+    if not isinstance(value, str) or len(value) > limit:
+        raise ValidationError(f"{name} must be a string of at most {limit} characters")
+    return value
+
+
+def _parse_bool(value: Any, name: str) -> bool:
+    if not isinstance(value, bool):
+        raise ValidationError(f"{name} must be a boolean")
+    return value
+
+
+def validate_outbound_url(value: Any, *, field: str = "url", allow_empty: bool = False) -> str:
+    """Validate an HTTP(S) feed URL or cluster base URL without restricting private addresses."""
+    url = _bounded_text(value, field, 2048)
+    if allow_empty and not url:
+        return ""
+    if any(ch.isspace() or ord(ch) < 32 or ord(ch) == 127 or ch == "\\" for ch in url):
+        raise ValidationError(f"{field} must not contain whitespace, controls, or backslashes")
+    try:
+        parts = urlsplit(url)
+        hostname = parts.hostname
+        port = parts.port
+        url.encode("utf-8")
+    except ValueError as exc:
+        raise ValidationError(f"Invalid {field}") from exc
+    if (parts.scheme not in ("http", "https") or not hostname or parts.username is not None
+            or port == 0 or parts.netloc.endswith(":")):
+        raise ValidationError(f"{field} must be an HTTP(S) URL with a host and no userinfo")
+    return url
+
+
 def _parse_int(val: Any, name: str, lo: int, hi: int) -> int:
     if isinstance(val, bool):
         raise ValidationError(f"{name} must be an integer between {lo} and {hi}")
     if isinstance(val, str):
-        val = val.strip()
+        val = _bounded_text(val, name, 128).strip()
         try:
             n = int(val, 0)
         except ValueError as exc:
@@ -126,13 +172,13 @@ def _parse_int(val: Any, name: str, lo: int, hi: int) -> int:
     else:
         raise ValidationError(f"{name} must be an integer")
     if n < lo or n > hi:
-        raise ValidationError(f"{name} must be between {lo} and {hi}, got {n}")
+        raise ValidationError(f"{name} must be between {lo} and {hi}")
     return n
 
 
 def _parse_range(val: Any, name: str, lo: int, hi: int) -> tuple[int, int]:
     if isinstance(val, str):
-        s = val.strip()
+        s = _bounded_text(val, name, 257).strip()
         if "-" in s:
             parts = s.split("-", 1)
             a = _parse_int(parts[0], f"{name} min", lo, hi)
@@ -150,6 +196,7 @@ def _parse_range(val: Any, name: str, lo: int, hi: int) -> tuple[int, int]:
         else:
             raise ValidationError(f"{name} range must have 1 or 2 values")
     elif isinstance(val, dict):
+        _check_keys(val, {"min", "max"}, name)
         a = _parse_int(val.get("min"), f"{name} min", lo, hi)
         b = _parse_int(val.get("max", a), f"{name} max", lo, hi)
     else:
@@ -163,9 +210,9 @@ def _parse_range(val: Any, name: str, lo: int, hi: int) -> tuple[int, int]:
 
 def _normalize_prefix(cidr: str, field_name: str) -> tuple[str, int, int]:
     """Parse CIDR or host IP; returns (normalized_network_addr, prefix_len, ip_version)."""
-    s = cidr.strip()
-    if not s:
-        raise ValidationError(f"{field_name} must not be empty")
+    s = _bounded_text(cidr, field_name, 128).strip()
+    if not s or "%" in s:
+        raise ValidationError(f"{field_name} must be a non-empty, unscoped IP prefix")
     try:
         net = ipaddress.ip_network(s, strict=False)
     except ValueError as exc:
@@ -178,9 +225,11 @@ def negate_flags_to_list(negate_flags: int) -> list[str]:
 
 
 def negate_list_to_flags(names: list[str] | tuple[str, ...] | set[str]) -> int:
+    if not isinstance(names, (list, tuple, set)) or len(names) > len(NEGATABLE_FIELDS):
+        raise ValidationError("negate must be a bounded list of match field names")
     flags = 0
     for item in names:
-        key = str(item).strip().lower().replace("-", "_")
+        key = _bounded_text(item, "negate field", 32).strip().lower().replace("-", "_")
         if key not in NEGATABLE_FIELDS:
             raise ValidationError(f"Unknown negatable match field: {item!r}")
         flags |= NEGATABLE_FIELDS[key]
@@ -206,13 +255,14 @@ class OffsetTerm:
     def from_dict(cls, data: dict[str, Any]) -> OffsetTerm:
         if not isinstance(data, dict):
             raise ValidationError("offset term must be an object")
+        _check_keys(data, {*cls.__dataclass_fields__, "byte_len", "value_int", "mask_int"}, "offset")
         raw_base = data.get("base", "payload")
-        if isinstance(raw_base, int):
+        if type(raw_base) is int:
             if raw_base not in OFFSET_BASE_CODE_TO_NAME:
-                raise ValidationError(f"Invalid offset base code {raw_base}")
+                raise ValidationError("Invalid offset base code")
             base = OFFSET_BASE_CODE_TO_NAME[raw_base]
         elif isinstance(raw_base, str):
-            key = raw_base.strip().lower()
+            key = _bounded_text(raw_base, "offset.base", 32).strip().lower()
             if key not in OFFSET_BASE_NAME_TO_CODE:
                 raise ValidationError(f"offset base must be 'l3', 'l4', or 'payload', got {raw_base!r}")
             base = key
@@ -227,9 +277,10 @@ class OffsetTerm:
         else:
             bit_len = _parse_int(data.get("bit_len", 8), "offset.bit_len", 1, 64)
 
-        value = _parse_int(data.get("value", 0), "offset.value", 0, U64_MAX)
+        bit_max = (1 << bit_len) - 1
+        value = _parse_int(data.get("value", 0), "offset.value", 0, bit_max)
         raw_mask = data.get("mask", 0)
-        mask = 0 if raw_mask in (None, "") else _parse_int(raw_mask, "offset.mask", 0, U64_MAX)
+        mask = 0 if raw_mask in (None, "") else _parse_int(raw_mask, "offset.mask", 0, bit_max)
 
         return cls(
             base=base,
@@ -302,26 +353,33 @@ class MatchSpec:
         if not isinstance(data, dict):
             raise ValidationError("match must be an object")
 
+        # 'dst_ipset_name'/'src_ipset_name' decorate GET /api/rules output and are ignored on input.
+        _check_keys(
+            data, {*cls.__dataclass_fields__, "is_ip6", "negate", "dst_ipset_name", "src_ipset_name"}, "match"
+        )
         detected_ver: int | None = None
         dst_norm: str | None = None
         src_norm: str | None = None
 
         raw_dst = data.get("dst")
-        if raw_dst is not None and str(raw_dst).strip() != "":
-            addr, plen, ver = _normalize_prefix(str(raw_dst), "dst")
+        if _has_value(raw_dst):
+            addr, plen, ver = _normalize_prefix(raw_dst, "dst")
             dst_norm = f"{addr}/{plen}"
             detected_ver = ver
 
         raw_src = data.get("src")
-        if raw_src is not None and str(raw_src).strip() != "":
-            addr, plen, ver = _normalize_prefix(str(raw_src), "src")
+        if _has_value(raw_src):
+            addr, plen, ver = _normalize_prefix(raw_src, "src")
             if detected_ver is not None and ver != detected_ver:
                 raise ValidationError("Cannot mix IPv4 and IPv6 prefixes in the same rule")
             src_norm = f"{addr}/{plen}"
             detected_ver = ver
 
         raw_ver = data.get("ip_version")
-        if raw_ver is not None and raw_ver != "":
+        raw_is_ip6 = data.get("is_ip6")
+        if raw_is_ip6 is not None:
+            _parse_bool(raw_is_ip6, "is_ip6")
+        if _has_value(raw_ver):
             ver_int = _parse_int(raw_ver, "ip_version", 4, 6)
             if ver_int not in (4, 6):
                 raise ValidationError("ip_version must be 4 or 6")
@@ -329,9 +387,11 @@ class MatchSpec:
                 raise ValidationError(
                     f"Prefix family (IPv{detected_ver}) conflicts with ip_version={ver_int}"
                 )
+            if raw_is_ip6 is not None and raw_is_ip6 != (ver_int == 6):
+                raise ValidationError("ip_version conflicts with is_ip6")
             ip_version = ver_int
-        elif data.get("is_ip6") is not None:
-            want_v6 = bool(data["is_ip6"])
+        elif raw_is_ip6 is not None:
+            want_v6 = raw_is_ip6
             ver_int = 6 if want_v6 else 4
             if detected_ver is not None and detected_ver != ver_int:
                 raise ValidationError(
@@ -342,33 +402,34 @@ class MatchSpec:
             ip_version = detected_ver if detected_ver is not None else 4
 
         proto = None
-        if data.get("proto") is not None and str(data["proto"]).strip() != "":
+        if _has_value(data.get("proto")):
             proto = _parse_int(data["proto"], "proto", 0, 255)
 
         dst_port = None
-        if data.get("dst_port") is not None and str(data["dst_port"]).strip() != "":
+        if _has_value(data.get("dst_port")):
             dst_port = _parse_range(data["dst_port"], "dst_port", 0, 65535)
 
         src_port = None
-        if data.get("src_port") is not None and str(data["src_port"]).strip() != "":
+        if _has_value(data.get("src_port")):
             src_port = _parse_range(data["src_port"], "src_port", 0, 65535)
 
         either_port = None
-        if data.get("either_port") is not None and str(data["either_port"]).strip() != "":
+        if _has_value(data.get("either_port")):
             either_port = _parse_range(data["either_port"], "either_port", 0, 65535)
 
         icmp_type = None
-        if data.get("icmp_type") is not None and str(data["icmp_type"]).strip() != "":
+        if _has_value(data.get("icmp_type")):
             icmp_type = _parse_int(data["icmp_type"], "icmp_type", 0, 255)
 
         icmp_code = None
-        if data.get("icmp_code") is not None and str(data["icmp_code"]).strip() != "":
+        if _has_value(data.get("icmp_code")):
             icmp_code = _parse_int(data["icmp_code"], "icmp_code", 0, 255)
 
         tcp_flags = None
         raw_tf = data.get("tcp_flags")
         if raw_tf is not None and raw_tf != "":
             if isinstance(raw_tf, dict):
+                _check_keys(raw_tf, {"value", "mask"}, "tcp_flags")
                 val = _parse_int(raw_tf.get("value", 0), "tcp_flags.value", 0, 255)
                 mask = _parse_int(raw_tf.get("mask", 0), "tcp_flags.mask", 0, 255)
                 tcp_flags = (val, mask)
@@ -380,17 +441,18 @@ class MatchSpec:
                 raise ValidationError("tcp_flags must be {value, mask} or [value, mask]")
 
         pkt_len = None
-        if data.get("pkt_len") is not None and str(data["pkt_len"]).strip() != "":
+        if _has_value(data.get("pkt_len")):
             pkt_len = _parse_range(data["pkt_len"], "pkt_len", 0, 65535)
 
         dscp = None
-        if data.get("dscp") is not None and str(data["dscp"]).strip() != "":
+        if _has_value(data.get("dscp")):
             dscp = _parse_int(data["dscp"], "dscp", 0, 63)
 
         fragment = None
         raw_frag = data.get("fragment")
         if raw_frag is not None and raw_frag != "":
             if isinstance(raw_frag, dict):
+                _check_keys(raw_frag, {"flags", "mask"}, "fragment")
                 fflags = _parse_int(raw_frag.get("flags", 0), "fragment.flags", 0, 15)
                 fmask = _parse_int(raw_frag.get("mask", fflags), "fragment.mask", 0, 15)
             elif isinstance(raw_frag, (list, tuple)) and len(raw_frag) == 2:
@@ -414,51 +476,59 @@ class MatchSpec:
                 offsets.append(OffsetTerm.from_dict(item))
 
         dst_ipset_id = None
-        if data.get("dst_ipset_id") is not None and str(data["dst_ipset_id"]).strip() != "":
+        if _has_value(data.get("dst_ipset_id")):
             sid = _parse_int(data["dst_ipset_id"], "dst_ipset_id", 0, U32_MAX)
             if sid != IPSET_NONE:
                 dst_ipset_id = sid
 
         src_ipset_id = None
-        if data.get("src_ipset_id") is not None and str(data["src_ipset_id"]).strip() != "":
+        if _has_value(data.get("src_ipset_id")):
             sid = _parse_int(data["src_ipset_id"], "src_ipset_id", 0, U32_MAX)
             if sid != IPSET_NONE:
                 src_ipset_id = sid
 
         ttl = None
-        if data.get("ttl") is not None and str(data["ttl"]).strip() != "":
+        if _has_value(data.get("ttl")):
             ttl = _parse_range(data["ttl"], "ttl", 0, 255)
 
         ip_id = None
-        if data.get("ip_id") is not None and str(data["ip_id"]).strip() != "":
+        if _has_value(data.get("ip_id")):
             ip_id = _parse_range(data["ip_id"], "ip_id", 0, 65535)
 
         vlan = None
-        if data.get("vlan") is not None and str(data["vlan"]).strip() != "":
+        if _has_value(data.get("vlan")):
             vlan = _parse_int(data["vlan"], "vlan", 0, 4095)
 
         substr = None
         raw_substr = data.get("substr")
-        if raw_substr is not None and str(raw_substr) != "":
-            s_val = str(raw_substr)
-            raw_b = s_val.encode("utf-8")
+        if raw_substr not in (None, ""):
+            s_val = _bounded_text(raw_substr, "substr", SUBSTR_MAX_LEN)
+            if any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in s_val):
+                # Control characters cannot survive the CLI round-trip (line splitting)
+                # and would let rule text smuggle extra commands into imports.
+                raise ValidationError("substr must not contain control characters")
+            try:
+                raw_b = s_val.encode("utf-8")
+            except UnicodeEncodeError as exc:
+                raise ValidationError("substr must be valid UTF-8") from exc
             if len(raw_b) > SUBSTR_MAX_LEN:
                 raise ValidationError(f"substr must be at most {SUBSTR_MAX_LEN} bytes")
             substr = s_val
 
         substr_max_depth = 0
-        if data.get("substr_max_depth") is not None and str(data["substr_max_depth"]).strip() != "":
+        if _has_value(data.get("substr_max_depth")):
             substr_max_depth = _parse_int(data["substr_max_depth"], "substr_max_depth", 0, SUBSTR_MAX_DEPTH)
 
         negate_flags = 0
-        if data.get("negate_flags") is not None and str(data["negate_flags"]).strip() != "":
+        if _has_value(data.get("negate_flags")):
             negate_flags |= _parse_int(data["negate_flags"], "negate_flags", 0, U32_MAX)
-        if data.get("negate"):
-            if not isinstance(data["negate"], (list, tuple, set)):
-                raise ValidationError("negate must be a list of match field names")
+        if data.get("negate") is not None:
             negate_flags |= negate_list_to_flags(data["negate"])
+        known_flags = sum(NEGATABLE_FIELDS.values())
+        if negate_flags & ~known_flags:
+            raise ValidationError("negate_flags contains unknown bits")
 
-        return cls(
+        match = cls(
             ip_version=ip_version,
             dst=dst_norm,
             src=src_norm,
@@ -482,6 +552,11 @@ class MatchSpec:
             substr_max_depth=substr_max_depth,
             negate_flags=negate_flags,
         )
+        # The plugin refuses to negate a field the match does not set.
+        absent = negate_flags & ~match.to_vpp_api()["flags"]
+        if absent:
+            raise ValidationError(f"negate names fields the match does not set: {negate_flags_to_list(absent)}")
+        return match
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -702,7 +777,6 @@ class MatchSpec:
                 )
 
         substr = None
-        substr_max_depth = 0
         if flags & MATCH_SUBSTR:
             slen = min(int(_get(m, "substr_len", 0)), SUBSTR_MAX_LEN)
             raw_sub = _get(m, "substr", b"")
@@ -712,7 +786,6 @@ class MatchSpec:
                 substr = bytes(raw_sub[:slen]).decode("utf-8", errors="replace")
             else:
                 substr = str(raw_sub)[:slen]
-            substr_max_depth = int(_get(m, "substr_max_depth", 0))
 
         return cls(
             ip_version=ip_version,
@@ -767,7 +840,8 @@ class MatchSpec:
             ),
             vlan=int(_get(m, "vlan_id")) if (flags & MATCH_VLAN) else None,
             substr=substr,
-            substr_max_depth=substr_max_depth,
+            # Kept without substr too: the plugin's duplicate check compares it.
+            substr_max_depth=int(_get(m, "substr_max_depth", 0)),
             negate_flags=negate_flags,
         )
 
@@ -799,21 +873,22 @@ class ActionSpec:
         if data is None:
             raise ValidationError("action is required ('drop', 'police', 'redirect', or 'permit')")
         if isinstance(data, str):
-            raw_type = data.strip().lower()
+            raw_type = _bounded_text(data, "action", 32).strip().lower()
             if raw_type not in ACTION_NAME_TO_CODE:
-                raise ValidationError(f"Unsupported action {data!r}")
+                raise ValidationError(f"Unsupported action {raw_type!r}")
             return cls(type=ACTION_CODE_TO_NAME[ACTION_NAME_TO_CODE[raw_type]])
 
         if not isinstance(data, dict):
             raise ValidationError("action must be an object or string")
 
+        _check_keys(data, cls.__dataclass_fields__, "action")
         raw_type = data.get("type")
-        if isinstance(raw_type, int):
+        if type(raw_type) is int:
             if raw_type not in ACTION_CODE_TO_NAME:
-                raise ValidationError(f"Unsupported action code {raw_type}")
+                raise ValidationError("Unsupported action code")
             action_type = ACTION_CODE_TO_NAME[raw_type]
         elif isinstance(raw_type, str):
-            key = raw_type.strip().lower()
+            key = _bounded_text(raw_type, "action.type", 32).strip().lower()
             if key not in ACTION_NAME_TO_CODE:
                 raise ValidationError(f"Unsupported action {raw_type!r}")
             action_type = ACTION_CODE_TO_NAME[ACTION_NAME_TO_CODE[key]]
@@ -822,13 +897,13 @@ class ActionSpec:
 
         def _opt_int(key: str, hi: int = U32_MAX, default: int = 0) -> int:
             v = data.get(key)
-            if v is None or str(v).strip() == "":
+            if not _has_value(v):
                 return default
             return _parse_int(v, f"action.{key}", 0, hi)
 
-        shadow = bool(data.get("shadow", False))
+        shadow = _parse_bool(data.get("shadow", False), "action.shadow")
         set_dscp = None
-        if data.get("set_dscp") is not None and str(data["set_dscp"]).strip() != "":
+        if _has_value(data.get("set_dscp")):
             set_dscp = _parse_int(data["set_dscp"], "action.set_dscp", 0, 63)
 
         rate_pps = _opt_int("rate_pps", U64_MAX)
@@ -841,7 +916,7 @@ class ActionSpec:
 
         redirect_sw_if_index = None
         raw_rif = data.get("redirect_sw_if_index")
-        if raw_rif is not None and str(raw_rif).strip() != "":
+        if _has_value(raw_rif):
             rif = _parse_int(raw_rif, "action.redirect_sw_if_index", 0, U32_MAX)
             if rif != SW_IF_NONE:
                 redirect_sw_if_index = rif
@@ -944,6 +1019,20 @@ class RuleSpec:
     def from_dict(cls, data: dict[str, Any]) -> RuleSpec:
         if not isinstance(data, dict):
             raise ValidationError("Rule payload must be a JSON object")
+        # Response metadata is accepted for round-tripping exports, snapshots and
+        # decorated GET /api/rules items: 'expires_at'/'remaining_ttl_sec' carry a
+        # snapshot's TTL deadline; 'source'/'flowspec'/'rank'/'order_tie', the
+        # match-level ipset names and an export's 'redirect_interface' (resolved
+        # only when a whole state is applied) are output-only and ignored here.
+        _check_keys(
+            data,
+            {
+                "order", "match", "action", "cli", "rule_index", "stats",
+                "expires_at", "remaining_ttl_sec", "source", "flowspec", "rank", "order_tie",
+                "redirect_interface",
+            },
+            "rule",
+        )
         order = _parse_int(data.get("order", 100), "order", 0, U32_MAX)
         match = MatchSpec.from_dict(data.get("match"))
         action = ActionSpec.from_dict(data.get("action"))
@@ -996,6 +1085,16 @@ class RuleRecord:
 
     def to_spec(self) -> RuleSpec:
         return RuleSpec(order=self.order, match=self.match, action=self.action)
+
+    def matches_spec(self, spec: RuleSpec) -> bool:
+        # A reused index can have the same order and match but a different action. The length
+        # of a TTL may differ, but a permanent rule is not the same as one that expires.
+        return (
+            self.order == spec.order
+            and self.match == spec.match
+            and bool(self.action.ttl_sec) == bool(spec.action.ttl_sec)
+            and self.action == replace(spec.action, ttl_sec=self.action.ttl_sec)
+        )
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -1143,6 +1242,11 @@ def _fmt_range(r: tuple[int, int]) -> str:
     return str(r[0]) if r[0] == r[1] else f"{r[0]}-{r[1]}"
 
 
+def _cli_token(text: str) -> str:
+    """Quote a free-text CLI token (substr, IP set name) so it survives shlex round-tripping."""
+    return shlex.quote(text)
+
+
 def format_cli_rule(rule: RuleSpec, ipset_names: dict[int, str] | None = None) -> str:
     """Format a RuleSpec into an exact VPP `fastacl rule add` CLI command."""
     parts = ["fastacl", "rule", "add", "order", str(rule.order)]
@@ -1160,10 +1264,10 @@ def format_cli_rule(rule: RuleSpec, ipset_names: dict[int, str] | None = None) -
         _add(MATCH_SRC_PREFIX, "src6" if m.is_ip6 else "src", m.src)
     if m.dst_ipset_id is not None:
         sname = (ipset_names or {}).get(m.dst_ipset_id, str(m.dst_ipset_id))
-        _add(MATCH_DST_IPSET, "dst-set", sname)
+        _add(MATCH_DST_IPSET, "dst-set", _cli_token(sname))
     if m.src_ipset_id is not None:
         sname = (ipset_names or {}).get(m.src_ipset_id, str(m.src_ipset_id))
-        _add(MATCH_SRC_IPSET, "src-set", sname)
+        _add(MATCH_SRC_IPSET, "src-set", _cli_token(sname))
     if m.proto is not None:
         _add(MATCH_PROTO, "proto", str(m.proto))
     if m.dst_port is not None:
@@ -1208,7 +1312,7 @@ def format_cli_rule(rule: RuleSpec, ipset_names: dict[int, str] | None = None) -
             parts.append("not")
         parts.extend(toks)
     if m.substr is not None:
-        toks = ["substr", m.substr]
+        toks = ["substr", _cli_token(m.substr)]
         if m.substr_max_depth > 0:
             toks.extend(["depth", str(m.substr_max_depth)])
         _add(MATCH_SUBSTR, *toks)
@@ -1244,12 +1348,12 @@ def format_cli_rule(rule: RuleSpec, ipset_names: dict[int, str] | None = None) -
 
 def parse_cli_rule(line: str, ipset_by_name: dict[str, int] | None = None) -> RuleSpec:
     """Parse a VPP `fastacl rule add ...` CLI line into a validated RuleSpec."""
-    text = line.strip()
+    text = _bounded_text(line, "CLI rule", MAX_CLI_LINE_CHARS).strip()
     if not text:
         raise ValidationError("Empty CLI command")
 
     try:
-        tokens = shlex.split(text)
+        tokens = shlex.split(text, comments=True)
     except ValueError as exc:
         raise ValidationError(f"Malformed CLI syntax: {exc}") from exc
 
@@ -1277,8 +1381,9 @@ def parse_cli_rule(line: str, ipset_by_name: dict[str, int] | None = None) -> Ru
     def _resolve_ipset(tok: str) -> int:
         if ipset_by_name and tok in ipset_by_name:
             return ipset_by_name[tok]
-        if tok.isdigit():
-            return int(tok)
+        if tok.isascii() and tok.isdecimal():
+            _bounded_text(tok, "IP set ID", 128)
+            return _parse_int(tok.lstrip("0") or "0", "IP set ID", 0, U32_MAX)
         raise ValidationError(f"Unknown IP set {tok!r}")
 
     while i < len(tokens):
@@ -1555,10 +1660,12 @@ def parse_cli_script(
     """Parse multi-line CLI rules (ignoring blank lines and # comments)."""
     rules: list[RuleSpec] = []
     errors: list[dict[str, Any]] = []
-    for lineno, raw in enumerate(script.splitlines(), start=1):
-        cleaned = re.sub(r"#.*$", "", raw).strip()
-        if not cleaned:
+    for lineno, raw in enumerate(_bounded_text(script, "CLI script", MAX_IMPORT_CHARS).splitlines(), start=1):
+        cleaned = raw.strip()
+        if not cleaned or cleaned.startswith("#"):
             continue
+        if len(rules) + len(errors) >= MAX_IMPORT_ITEMS:
+            raise ValidationError(f"CLI script may contain at most {MAX_IMPORT_ITEMS} rules")
         try:
             rules.append(parse_cli_rule(cleaned, ipset_by_name=ipset_by_name))
         except ValidationError as exc:
@@ -1581,6 +1688,8 @@ def expand_cidr_list(
     order_cur = _parse_int(order_start, "order_start", 0, U32_MAX)
     step = _parse_int(order_step, "order_step", 0, 100000)
     action_spec = ActionSpec.from_dict(action)
+    if extra_match is not None and not isinstance(extra_match, dict):
+        raise ValidationError("match must be an object")
     base_match = dict(extra_match or {})
     base_match.pop("dst", None)
     base_match.pop("src", None)
@@ -1588,13 +1697,15 @@ def expand_cidr_list(
 
     rules: list[RuleSpec] = []
     errors: list[dict[str, Any]] = []
-    for lineno, raw in enumerate(cidrs_text.splitlines(), start=1):
+    for lineno, raw in enumerate(_bounded_text(cidrs_text, "CIDR list", MAX_IMPORT_CHARS).splitlines(), start=1):
         cleaned = re.sub(r"#.*$", "", raw).strip()
         if not cleaned:
             continue
         for token in re.split(r"[\s,;]+", cleaned):
             if not token:
                 continue
+            if len(rules) + len(errors) >= MAX_IMPORT_ITEMS:
+                raise ValidationError(f"CIDR list may contain at most {MAX_IMPORT_ITEMS} prefixes")
             try:
                 addr, plen, ver = _normalize_prefix(token, direction)
                 m_dict = dict(base_match)

@@ -67,7 +67,8 @@ format_fastacl_rates (u8 *s, va_list *args)
   u8 *l3 = format (0, "%U", format_fastacl_bps, snap->l3_bps);
   u8 *l1 = format (0, "%U", format_fastacl_bps, snap->l1_bps);
 
-  s = format (s, "%-12v %-14v %-14v", pps, l3, l1);
+  s = format (s, "%-*v %-*v %-*v", clib_max (12, (u32) vec_len (pps)), pps,
+	      clib_max (14, (u32) vec_len (l3)), l3, clib_max (14, (u32) vec_len (l1)), l1);
 
   vec_free (pps);
   vec_free (l3);
@@ -93,11 +94,18 @@ fastacl_action_type_name (u8 type)
     }
 }
 
+/* VPP's field width can truncate; use it only to pad short columns. */
 static u8 *
-format_fastacl_prefix (u8 *s, va_list *args)
+fastacl_format_col (u8 *s, u8 *value, u32 width)
 {
-  fastacl_match_t *m = va_arg (*args, fastacl_match_t *);
-  u32 flag = va_arg (*args, u32);
+  s = format (s, "%-*v", clib_max (width, (u32) vec_len (value)), value);
+  vec_free (value);
+  return s;
+}
+
+static u8 *
+format_fastacl_prefix_value (u8 *s, fastacl_match_t *m, u32 flag)
+{
   int is_dst = flag == FASTACL_MATCH_DST_PREFIX;
   u32 ipset_flag = is_dst ? FASTACL_MATCH_DST_IPSET : FASTACL_MATCH_SRC_IPSET;
   u32 ipset_id = is_dst ? m->dst_ipset_id : m->src_ipset_id;
@@ -106,17 +114,25 @@ format_fastacl_prefix (u8 *s, va_list *args)
   ip46_type_t type = (m->flags & FASTACL_MATCH_IS_IP6) ? IP46_TYPE_IP6 : IP46_TYPE_IP4;
 
   if (m->flags & flag)
-    return format (s, "%s%U/%u", (m->negate_flags & flag) ? "!" : "", format_ip46_address, a, type,
-		   plen);
+    s = format (s, "%s%U/%u", (m->negate_flags & flag) ? "!" : "", format_ip46_address, a, type,
+		plen);
   if (m->flags & ipset_flag)
     {
       fastacl_main_t *fsm = &fastacl_main;
+      const char *sep = (m->flags & flag) ? "," : "";
       const char *neg = (m->negate_flags & ipset_flag) ? "!" : "";
       if (!pool_is_free_index (fsm->ipsets, ipset_id))
-	return format (s, "%s@%s", neg, pool_elt_at_index (fsm->ipsets, ipset_id)->name);
-      return format (s, "%s@set:%u", neg, ipset_id);
+	return format (s, "%s%s@%s", sep, neg, pool_elt_at_index (fsm->ipsets, ipset_id)->name);
+      return format (s, "%s%s@set:%u", sep, neg, ipset_id);
     }
-  return format (s, "*");
+  return (m->flags & flag) ? s : format (s, "*");
+}
+
+static u8 *
+format_fastacl_prefix (u8 *s, va_list *args)
+{
+  fastacl_match_t *m = va_arg (*args, fastacl_match_t *);
+  return fastacl_format_col (s, format_fastacl_prefix_value (0, m, va_arg (*args, u32)), 20);
 }
 
 static u8 *
@@ -184,9 +200,8 @@ format_fastacl_offsets (u8 *s, fastacl_match_t *m)
 }
 
 static u8 *
-format_fastacl_match_extra (u8 *s, va_list *args)
+format_fastacl_match_extra_value (u8 *s, fastacl_match_t *m)
 {
-  fastacl_match_t *m = va_arg (*args, fastacl_match_t *);
   u32 len0 = vec_len (s);
 
   if (m->flags & FASTACL_MATCH_DST_PORT)
@@ -233,15 +248,36 @@ format_fastacl_match_extra (u8 *s, va_list *args)
 }
 
 static u8 *
+format_fastacl_match_extra (u8 *s, va_list *args)
+{
+  return fastacl_format_col (
+    s, format_fastacl_match_extra_value (0, va_arg (*args, fastacl_match_t *)), 32);
+}
+
+static u8 *
+format_fastacl_order_col (u8 *s, va_list *args)
+{
+  u32 v = va_arg (*args, u32);
+  return fastacl_format_col (s, format (0, "%u", v), 8);
+}
+
+static u8 *
+format_fastacl_count_col (u8 *s, va_list *args)
+{
+  u64 v = va_arg (*args, u64);
+  return fastacl_format_col (s, format (0, "%llu", v), 12);
+}
+
+static u8 *
 format_fastacl_action_col (u8 *s, va_list *args)
 {
   const fastacl_action_t *a = va_arg (*args, const fastacl_action_t *);
-  s = format (s, "%s", fastacl_action_type_name (a->type));
+  u8 *value = format (0, "%s", fastacl_action_type_name (a->type));
   if (a->shadow)
-    s = format (s, "(S)");
+    value = format (value, "(S)");
   if (a->set_dscp_valid)
-    s = format (s, "/d%u", a->set_dscp);
-  return s;
+    value = format (value, "/d%u", a->set_dscp);
+  return fastacl_format_col (s, value, 12);
 }
 
 void
@@ -249,11 +285,10 @@ fastacl_show_one_rule (vlib_main_t *vm, fastacl_rule_t *rule)
 {
   fastacl_match_t *m = &rule->match;
 
-  vlib_cli_output (vm,
-		   "%-8u %-8u %-20U %-20U %-8U %-32U %-12U %-12llu "
-		   "%-12llu %U",
-		   rule->index, rule->order, format_fastacl_prefix, m, FASTACL_MATCH_DST_PREFIX,
+  vlib_cli_output (vm, "%-8u %U %U %U %-8U %U %U %U %U %U", rule->index, format_fastacl_order_col,
+		   rule->order, format_fastacl_prefix, m, FASTACL_MATCH_DST_PREFIX,
 		   format_fastacl_prefix, m, FASTACL_MATCH_SRC_PREFIX, format_fastacl_proto, m,
 		   format_fastacl_match_extra, m, format_fastacl_action_col, &rule->action,
-		   rule->packet_count, rule->byte_count, format_fastacl_rates, &rule->rate_snap);
+		   format_fastacl_count_col, rule->packet_count, format_fastacl_count_col,
+		   rule->byte_count, format_fastacl_rates, &rule->rate_snap);
 }

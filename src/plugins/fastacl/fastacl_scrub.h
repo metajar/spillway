@@ -34,10 +34,10 @@ int fastacl_per_src_rl_check (fastacl_per_worker_t *pw, u32 rule_index,
 			      const fastacl_action_t *action, const ip4_header_t *ip0, int is_ip6,
 			      f64 now);
 
-void fastacl_rewrite_dscp (ip4_header_t *ip0, int is_ip6, u8 dscp);
+void fastacl_rewrite_dscp (ip4_header_t *ip0, int is_ip6, u8 dscp, u16 l3_avail, u16 *outer_csum);
 
 fastacl_scrub_verdict_t fastacl_scrub_active_check (fastacl_main_t *fsm, fastacl_per_worker_t *pw,
 						    vlib_buffer_t *b0, const fastacl_parsed_t *p,
-						    int is_l2, f64 now);
+						    int is_l2, f64 now, u32 *n_tunnelled);
 
 #endif

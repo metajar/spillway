@@ -5,17 +5,26 @@ from __future__ import annotations
 
 import functools
 import glob
+import ipaddress
+import json
+import logging
+import math
 import os
 import random
 import re
 import threading
 import time
 from abc import ABC, abstractmethod
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
 from .models import (
     IPSET_NONE,
+    SUBSTR_MAX_LEN,
+    U32_MAX,
     ActionSpec,
     MatchSpec,
     OffsetTerm,
@@ -23,20 +32,101 @@ from .models import (
     RuleSpec,
     RuleStats,
     ValidationError,
+    _offsets_cmp,
+    _prefix_cmp,
     rule_precedence_cmp,
 )
+
+
+_LOG = logging.getLogger(__name__)
+
+_prefix_key = functools.cmp_to_key(_prefix_cmp)
+_offsets_key = functools.cmp_to_key(_offsets_cmp)
+
+# IP set names must survive as a single VPP CLI token. Checked on CREATE only:
+# live sets with other names (created before this rule) keep reconciling fine,
+# and restore recreates them (legacy_name) with control characters still refused.
+_IPSET_NAME_RE = re.compile(r"[A-Za-z0-9_.-]{1,63}")
+_CONTROL_CHAR_RE = re.compile(r"[\x00-\x1f\x7f-\x9f]")
+
+
+def _check_new_ipset_name(name: str, legacy_name: bool = False) -> str:
+    clean = name.strip()
+    valid = not _CONTROL_CHAR_RE.search(clean) if legacy_name else _IPSET_NAME_RE.fullmatch(clean)
+    if not clean or len(clean) >= 64 or not valid:
+        raise ValidationError("IP set name must be 1..63 characters from A-Za-z0-9_.-")
+    return clean
+
+
+def ipset_sizes(state: dict[str, Any]) -> dict[str, int]:
+    """How many entries each IP set of a saved state has in VPP once it is applied."""
+    return {str(s["name"]).strip(): len(_normalized_prefixes(s.get("entries", [])) or ())
+            for s in state.get("ipsets", [])}
+
+
+def _normalized_prefixes(prefixes: Any) -> set[str] | None:
+    """Canonicalize prefixes the way VPP stores them (host bits masked, deduped).
+
+    Returns None when a prefix is unparseable, so callers treat the list as
+    untrustworthy and converge by clear + re-add.
+    """
+    try:
+        return {str(ipaddress.ip_network(str(p), strict=False)) for p in prefixes}
+    except ValueError:
+        return None
+
+
+def _dataplane_match_key(match: MatchSpec) -> tuple:
+    # fastacl_flowspec_cmp in fastacl_flowspec.h differs from the UI's FlowSpec
+    # comparator: negation comes first, ipsets follow offsets, and substrings
+    # compare length and depth before bytes.
+    def present(value: Any) -> tuple[bool, Any]:
+        return value is None, value
+
+    substr = match.substr.encode("utf-8")[:SUBSTR_MAX_LEN] if match.substr else b""
+    return (
+        match.is_ip6, match.negate_flags, _prefix_key(match.dst), _prefix_key(match.src),
+        present(match.proto), present(match.either_port), present(match.dst_port),
+        present(match.src_port), present(match.icmp_type), present(match.icmp_code),
+        present(match.tcp_flags), present(match.pkt_len), present(match.dscp),
+        present(match.fragment), _offsets_key(match.offsets), present(match.dst_ipset_id),
+        present(match.src_ipset_id), present(match.ttl), present(match.ip_id), present(match.vlan),
+        present((len(substr), match.substr_max_depth, substr) if substr else None),
+    )
 
 
 class BackendError(RuntimeError):
     """Base error for backend failures."""
 
 
+class RecoveryRequiredError(BackendError):
+    """The outcome of a backend operation is uncertain; reconcile before retrying."""
+
+
 class DuplicateRuleError(BackendError):
     """Raised when adding a rule with the same (order, match) as an existing rule."""
 
 
+# VNET_API_ERROR_TABLE_TOO_BIG: the plugin has no room for a rule.
+VPP_TABLE_TOO_BIG = -99
+TABLE_FULL = "VPP rule table is full (max-rules, max-tuples, tuple-memory or heap budget); no rule was changed"
+
+
+class IncompleteBatchError(BackendError):
+    """Raised when VPP did not install every new rule of a request (a batch, or one rule on a
+    full table); the caller's rule transaction has removed what it did install."""
+
+
 class NotFoundError(BackendError):
     """Raised when a requested rule or interface does not exist."""
+
+
+def _stored_match(match: MatchSpec, ip6_sets: set[int]) -> MatchSpec:
+    """The match as the plugin stores it: naming an IPv6 IP set makes the rule IPv6."""
+    # With an IPv4 prefix the plugin refuses such a rule instead.
+    if match.dst is None and match.src is None and not ip6_sets.isdisjoint((match.dst_ipset_id, match.src_ipset_id)):
+        return replace(match, ip_version=6)
+    return match
 
 
 class FastACLBackend(ABC):
@@ -44,6 +134,10 @@ class FastACLBackend(ABC):
 
     def __init__(self) -> None:
         self._lock = threading.RLock()
+        # IDs of the sets written in the innermost configuration transaction.
+        self._written_ipsets: set[int] = set()
+        # Set when rules may have new indices which saved ones do not follow yet.
+        self.rules_readded = False
 
     @abstractmethod
     def _raw_dump_rules(self) -> list[RuleRecord]:
@@ -102,7 +196,7 @@ class FastACLBackend(ABC):
         ...
 
     @abstractmethod
-    def create_ipset(self, name: str, is_ip6: bool = False) -> dict[str, Any]:
+    def create_ipset(self, name: str, is_ip6: bool = False, *, legacy_name: bool = False) -> dict[str, Any]:
         ...
 
     @abstractmethod
@@ -125,23 +219,44 @@ class FastACLBackend(ABC):
     def set_scrub_config(self, cfg: dict[str, Any]) -> dict[str, Any]:
         ...
 
+    def _ipset_entries(self, info: dict[str, Any]) -> list[str] | None:
+        return info.get("entries")
+
+    def _interface_names(self) -> dict[int, str]:
+        return {i["sw_if_index"]: i["name"] for i in self.list_interfaces()}
+
+    def interface_filters(self) -> dict[str, tuple[int, bool]]:
+        """The index of each interface and whether it is filtered, by name."""
+        return {i["name"]: (i["sw_if_index"], bool(i["fastacl_enabled"])) for i in self.list_interfaces()}
+
     def export_state(self, ipset_entries_map: dict[str, list[str]] | None = None) -> dict[str, Any]:
-        """Export complete portable configuration snapshot (rules, ipsets, scrub config)."""
+        """Export complete portable configuration snapshot (rules, ipsets, scrub config).
+
+        IP sets whose live entries cannot be dumped (VPP reports only counts) fall
+        back to the supplied committed list, drifted or not: reconcile, not export,
+        is the drift-repair tool, so capture never refuses on drift.
+        """
         with self._lock:
             ipsets = self.list_ipsets()
             ipsets_out = []
             for s in ipsets:
-                entries = list(s.get("entries", []))
-                if not entries and ipset_entries_map:
-                    entries = list(ipset_entries_map.get(s["name"], []))
+                entries = self._ipset_entries(s)
+                if entries is None:
+                    entries = (ipset_entries_map or {}).get(s["name"], [])
                 ipsets_out.append(
                     {
                         "name": s["name"],
+                        "set_id": s["set_id"],
                         "is_ip6": bool(s["is_ip6"]),
-                        "entries": entries,
+                        "entries": list(entries),
                     }
                 )
             rules = self.list_rules()
+            captured_at = time.time()
+            # sw_if_index is not stable across VPP restarts, so redirect targets
+            # are also recorded by name; None marks a target which is already gone.
+            redirects = any(r.action.redirect_sw_if_index is not None for r in rules)
+            names = self._interface_names() if redirects else {}
             return {
                 "version": 2,
                 "ipsets": ipsets_out,
@@ -150,46 +265,525 @@ class FastACLBackend(ABC):
                         "order": r.order,
                         "match": r.match.to_dict(),
                         "action": r.action.to_dict(),
+                        **({"expires_at": captured_at + r.stats.remaining_ttl_sec,
+                            "remaining_ttl_sec": r.stats.remaining_ttl_sec} if r.action.ttl_sec else {}),
+                        **({"redirect_interface": names.get(r.action.redirect_sw_if_index)}
+                           if r.action.redirect_sw_if_index is not None else {}),
                     }
                     for r in rules
                 ],
                 "scrub": self.get_scrub_config(),
             }
 
-    def restore_state(self, state: dict[str, Any]) -> dict[str, Any]:
-        """Apply a portable configuration snapshot (rules, ipsets, scrub config)."""
+    @contextmanager
+    def _rollback(self, compensate: Callable[[], None]) -> Iterator[None]:
+        try:
+            yield
+        except RecoveryRequiredError:
+            # An ambiguous transport failure must not be retried by rolling back
+            # on a new connection. The caller must reconcile committed state.
+            raise
+        except Exception as exc:
+            try:
+                compensate()
+            except Exception as rollback_error:
+                self._require_recovery()
+                raise RecoveryRequiredError(f"Backend rollback failed: {rollback_error}") from exc
+            self.rules_readded = True
+            raise
+
+    def _require_recovery(self) -> None:
+        """Let backends fence operations when compensation did not complete."""
+
+    @contextmanager
+    def configuration_transaction(
+        self, *, ipset_entries_map: dict[str, list[str]] | None = None
+    ) -> Iterator[None]:
+        """Compensate configuration changes on failure; acquire before the store transaction.
+
+        This is not packet-level atomicity. VPP may allocate new indices on rollback.
+        A set whose live entries are unknown or drifted does not block the transaction:
+        its rollback target is the supplied committed list, and the compensation
+        rewrites it by clear + re-add instead of diffing an untrustworthy list.
+        The entries of a set this transaction did not write are left alone.
+        """
         with self._lock:
-            # 1. Clear rules first (so IP sets can be modified/deleted if needed)
-            self.delete_all_rules()
+            before = self.export_state(ipset_entries_map)
+            outer, self._written_ipsets = self._written_ipsets, set()
+            written = self._written_ipsets
+            try:
+                with self._rollback(lambda: self._apply_state(
+                    before, prune=True, force_entries=True, written_ipsets=written
+                )):
+                    yield
+            finally:
+                outer |= written
+                self._written_ipsets = outer
 
-            # 2. Ensure IP sets exist and sync entries
-            existing_sets = {s["name"]: s for s in self.list_ipsets()}
-            name_to_id: dict[str, int] = {name: s["set_id"] for name, s in existing_sets.items()}
-            for sdef in state.get("ipsets", []):
-                name = str(sdef["name"])
-                is_ip6 = bool(sdef.get("is_ip6", False))
-                if name in name_to_id:
-                    sid = name_to_id[name]
+    def restore_state(
+        self, state: dict[str, Any], *, ipset_entries_map: dict[str, list[str]] | None = None,
+        rejected: list[dict[str, Any]] | None = None,
+    ) -> dict[str, Any]:
+        """Apply a snapshot, compensating all previous writes if any step fails."""
+        return self.reconcile(state, ipset_entries_map=ipset_entries_map, rejected=rejected)
+
+    def reconcile(
+        self, desired: dict[str, Any], actual: list[RuleRecord] | None = None, *,
+        ipset_entries_map: dict[str, list[str]] | None = None, rejected: list[dict[str, Any]] | None = None,
+    ) -> dict[str, Any]:
+        """Converge rules, named sets and scrub config to a committed snapshot.
+
+        Re-read actual rules under the lock; an optional stale observation is rejected.
+        Unreferenced extra IP sets are preserved, as in legacy snapshot restore.
+        """
+        with self._lock:
+            if actual is not None:
+                def identities(rules: list[RuleRecord]) -> dict:
+                    return {r.rule_index: (r.stats.generation, r.to_spec()) for r in rules}
+
+                if identities(actual) != identities(self.list_rules()):
+                    raise BackendError("Observed rules changed before reconcile")
+            with self.configuration_transaction(ipset_entries_map=ipset_entries_map):
+                return self._apply_state(desired, ipset_entries_map=ipset_entries_map, rejected=rejected)
+
+    def _apply_state(
+        self, state: dict[str, Any], *, prune: bool = False, force_entries: bool = False,
+        ipset_entries_map: dict[str, list[str]] | None = None, rejected: list[dict[str, Any]] | None = None,
+        written_ipsets: set[int] | None = None,
+    ) -> dict[str, Any]:
+        existing = {s["name"]: s for s in self.list_ipsets()}
+        definitions: dict[str, tuple[bool, set[str]]] = {}
+        source_names: dict[int, str] = {}
+        for sdef in state.get("ipsets", []):
+            name = str(sdef["name"]).strip()
+            is_ip6 = bool(sdef.get("is_ip6", False))
+            if not 0 < len(name) < 64 or name in definitions:
+                raise ValidationError(f"Invalid or duplicate IP set name {name!r}")
+            if name in existing and bool(existing[name]["is_ip6"]) != is_ip6:
+                raise ValidationError(f"IP set {name!r} already exists with a different family")
+            entries = set()
+            for prefix in sdef.get("entries", []):
+                try:
+                    net = ipaddress.ip_network(prefix, strict=False)
+                except ValueError as exc:
+                    raise ValidationError(f"Invalid CIDR prefix {prefix!r}") from exc
+                if (net.version == 6) != is_ip6:
+                    raise ValidationError(f"Wrong address family for IP set {name!r}: {prefix!r}")
+                entries.add(str(net))
+            definitions[name] = (is_ip6, entries)
+            sid = sdef.get("set_id")
+            if sid is not None:
+                if type(sid) is not int or sid in source_names:
+                    raise ValidationError(f"Invalid or duplicate snapshot IP set ID {sid!r}")
+                source_names[sid] = name
+        if not source_names:
+            source_names = self._guess_set_ids(list(definitions), existing)
+
+        specs = []
+        ttl_limits = {}
+        now = time.time()
+        # prune marks a rollback, which restores live rules even if their target is gone.
+        candidates = state.get("rules", [])
+        if prune:
+            # A rule which expired during the change is not put back, so it need not be usable.
+            candidates = [raw for raw in candidates if float(raw.get("expires_at", math.inf)) > now]
+        keep: set[int] = set()
+        kept_live: list[dict[str, Any]] = []
+        if rejected is not None:
+            candidates = self._set_aside_unusable(candidates, source_names, rejected, keep, kept_live)
+        elif prune:
+            # A rollback leaves such a live rule alone too, but cannot bring back a removed one.
+            lost: list[dict[str, Any]] = []
+            candidates = self._set_aside_unusable(candidates, source_names, lost, keep, kept_live)
+            if lost:
+                raise ValidationError(lost[0]["error"])
+        raw_rules, unresolved = self._resolve_redirects(candidates, keep_gone=prune)
+        if unresolved and rejected is None:
+            raise ValidationError(unresolved[0][1])
+        for raw in raw_rules:
+            spec = RuleSpec.from_dict(raw)
+            if spec.action.ttl_sec and "expires_at" in raw:
+                # Wall time is required for a deadline persisted across reboots.
+                # Do not extend the captured lifetime if the wall clock went back.
+                remaining = min(spec.action.ttl_sec, int(raw.get("remaining_ttl_sec", spec.action.ttl_sec)),
+                                math.ceil(float(raw["expires_at"]) - now))
+                if remaining <= 0:
+                    continue
+                ttl_limits[(spec.order, spec.match)] = remaining
+            specs.append(spec)
+        if len({(r.order, r.match) for r in specs}) != len(specs):
+            raise ValidationError("Snapshot contains duplicate rule keys")
+        scrub = dict(state.get("scrub") or {})
+        match_fields = ("dst_ipset_id", "src_ipset_id")
+        scrub_fields = ("syn_dst_ipset_id", "dns_dst_ipset_id", "udp_knock_dst_ipset_id")
+        scrub_errors: list[str] = []
+        if rejected is not None:
+            features = ("syn_cookie_enabled", "dns_tc_enabled", "udp_knock_enabled")
+            for field, feature in zip(scrub_fields, features):
+                sid = scrub.get(field)
+                if sid not in (None, "", IPSET_NONE) and str(sid) not in map(str, source_names):
+                    del scrub[field]
+                    error = f"{field}: cannot identify IP set #{sid}"
+                    # Without a set the feature covers every destination: do not turn it on.
+                    if scrub.get(feature):
+                        del scrub[feature]
+                        error += f"; {feature} not restored"
+                    scrub_errors.append(error)
+                    _LOG.warning("Scrub setting not restored: %s", scrub_errors[-1])
+        references = [getattr(r.match, field) for r in specs for field in match_fields]
+        references.extend(scrub.get(field) for field in scrub_fields)
+        for sid in references:
+            if sid not in (None, "", IPSET_NONE) and int(sid) not in source_names:
+                raise ValidationError(f"Snapshot cannot identify IP set #{sid}; re-export with set IDs")
+
+        destination_ids: dict[int, int] = {}
+        for name, (is_ip6, entries) in definitions.items():
+            info = existing.get(name)
+            untouched = info is not None and written_ipsets is not None and info["set_id"] not in written_ipsets
+            if info is None:
+                info = self.create_ipset(name, is_ip6, legacy_name=True)
+            sid = info["set_id"]
+            previous = list(entries) if untouched else self._ipset_entries(info)
+            if previous is None:
+                # Live entries are undumpable (VPP reports only counts). The
+                # supplied committed list is a usable view of them only while its
+                # normalized size matches; otherwise converge by clear + re-add
+                # instead of diffing against a list known to be wrong.
+                committed = (
+                    None if ipset_entries_map is None else _normalized_prefixes(ipset_entries_map.get(name, []))
+                )
+                if force_entries or committed is None or len(committed) != info["n_entries"]:
                     self.clear_ipset(sid)
+                    previous = []
                 else:
-                    created = self.create_ipset(name, is_ip6=is_ip6)
-                    sid = int(created["set_id"])
-                    name_to_id[name] = sid
-                for pfx in sdef.get("entries", []):
-                    self.ipset_entry_add_del(sid, str(pfx), is_add=True)
+                    previous = list(ipset_entries_map.get(name, []))
+            old = _normalized_prefixes(previous)
+            if old is None:
+                self.clear_ipset(sid)
+                old = set()
+            for pfx in sorted(entries - old):
+                self.ipset_entry_add_del(sid, pfx)
+            for pfx in sorted(old - entries):
+                self.ipset_entry_add_del(sid, pfx, is_add=False)
+            for source_id, source_name in source_names.items():
+                if source_name == name:
+                    destination_ids[source_id] = sid
 
-            # 3. Restore rules
-            specs = [RuleSpec.from_dict(r) for r in state.get("rules", [])]
-            res = self.add_rules_batch(specs)
+        def remap(sid: int | None) -> int | None:
+            return None if sid in (None, "", IPSET_NONE) else destination_ids[int(sid)]
 
-            # 4. Restore scrub config if present
-            if isinstance(state.get("scrub"), dict):
-                self.set_scrub_config(state["scrub"])
+        def rebind(match: MatchSpec) -> MatchSpec:
+            return replace(match, **{field: remap(getattr(match, field)) for field in match_fields})
 
-            return {
-                "restored_rules": res["added"],
-                "restored_ipsets": len(state.get("ipsets", [])),
-            }
+        specs = [replace(r, match=rebind(r.match)) for r in specs]
+        limits = {(order, rebind(match)): remaining for (order, match), remaining in ttl_limits.items()}
+        refused: list[tuple[RuleSpec, str]] | None = None if rejected is None else []
+        self._reconcile_rules(specs, limits, refused, keep)
+        if rejected is not None:
+            originals = list(unresolved)
+            if refused:
+                gone = [raw for raw, _ in unresolved]
+                by_key = {}
+                for raw in candidates:
+                    if raw not in gone:
+                        spec = RuleSpec.from_dict({k: v for k, v in raw.items() if k != "redirect_interface"})
+                        by_key[(spec.order, rebind(spec.match))] = raw
+                originals += [(by_key[(spec.order, spec.match)], error) for spec, error in refused]
+            for raw, error in originals:
+                # IP set IDs change across restarts, so a later retry rebinds by name.
+                sets = {f: source_names.get(raw["match"].get(f)) for f in match_fields}
+                sets = {f: name for f, name in sets.items() if name is not None}
+                rejected.append({"rule": raw, "ipsets": sets, "error": error, "at": time.time()})
+        for field in scrub_fields:
+            if field in scrub:
+                scrub[field] = remap(scrub[field])
+        if scrub:
+            current = self.get_scrub_config()
+            if any(current.get(key) != val for key, val in scrub.items()):
+                self.set_scrub_config(scrub)
+        if prune:
+            for name in existing.keys() - definitions.keys():
+                self.delete_ipset(existing[name]["set_id"])
+        installed = len(specs) - len(refused or ())
+        result: dict[str, Any] = {"restored_rules": installed, "restored_ipsets": len(definitions)}
+        if scrub_errors:
+            result["scrub_errors"] = scrub_errors
+        if kept_live:
+            result["kept_live"] = kept_live
+        return result
+
+    @staticmethod
+    def _guess_set_ids(names: list[str], existing: dict[str, dict[str, Any]]) -> dict[int, str]:
+        """The sets by the IDs a state of the previous release had them at.
+
+        It saved no set IDs: it listed sets in ascending ID order and restored rules
+        with those IDs unchanged. Take the ID of the live set of the same name, else
+        the list position. Live IDs that break the ascending order cannot be the saved
+        ones, so use positions only.
+        """
+        ids: Any = [existing.get(name, {}).get("set_id", position) for position, name in enumerate(names)]
+        if any(a >= b for a, b in zip(ids, ids[1:])):
+            ids = range(len(names))
+        return dict(zip(ids, names))
+
+    def missing_from_live(self, state: dict[str, Any], *, sizes: bool = False) -> dict[str, int]:
+        """How many rules, IP sets and scrub settings of a saved state are not live. Writes nothing.
+
+        Rules which have expired since do not count, nor does what is live without being saved.
+        An IP set which has entries does not count either: VPP reports only how many, and they
+        can differ from the saved ones for good if something besides the web UI writes the set.
+        With ``sizes``, one with another number of entries than the saved one counts.
+        """
+        with self._lock:
+            existing = {s["name"]: s for s in self.list_ipsets()}
+            saved_sets = {str(s["name"]).strip(): s for s in state.get("ipsets", [])}
+            set_names = {s["set_id"]: name for name, s in saved_sets.items() if s.get("set_id") is not None}
+            if not set_names:
+                set_names = self._guess_set_ids(list(saved_sets), existing)
+            missing_sets = 0
+            for name, saved in saved_sets.items():
+                live = existing.get(name)
+                if live is None or bool(live["is_ip6"]) != bool(saved.get("is_ip6", False)) or (
+                    live["n_entries"] != len(_normalized_prefixes(saved.get("entries", [])) or ())
+                    if sizes else not live["n_entries"] and saved.get("entries")
+                ):
+                    missing_sets += 1
+
+            def live_id(sid: Any) -> int | None:
+                if sid in (None, "", IPSET_NONE):
+                    return None
+                return existing.get(set_names.get(int(sid), ""), {}).get("set_id", -1)
+
+            lost: list[dict[str, Any]] = []
+            usable = self._set_aside_unusable(state.get("rules", []), set_names, lost, set(), [])
+            usable, unresolved = self._resolve_redirects(usable, keep_gone=True)
+            missing_rules = len(lost) + len(unresolved)
+            rules = {(r.order, r.match): r for r in self._raw_dump_rules()}
+            now = time.time()
+            for raw in usable:
+                spec = RuleSpec.from_dict(raw)
+                # VPP counts whole seconds, so a rule can be gone a little before its saved deadline.
+                if spec.action.ttl_sec and "expires_at" in raw and float(raw["expires_at"]) <= now + 2:
+                    continue
+                match = replace(spec.match, dst_ipset_id=live_id(spec.match.dst_ipset_id),
+                                src_ipset_id=live_id(spec.match.src_ipset_id))
+                rule = rules.get((spec.order, match))
+                if rule is None or not rule.matches_spec(replace(spec, match=match)):
+                    missing_rules += 1
+            current = self.get_scrub_config()
+            missing_scrub = sum(
+                current.get(key) != (live_id(value) if key.endswith("_ipset_id") else value)
+                for key, value in (state.get("scrub") or {}).items())
+            return {"rules": missing_rules, "ipsets": missing_sets, "scrub": missing_scrub}
+
+    def _set_aside_unusable(
+        self, raw_rules: Any, source_names: dict[int, str], rejected: list[dict[str, Any]],
+        keep: set[int], kept_live: list[dict[str, Any]],
+    ) -> list[dict[str, Any]]:
+        """Return the saved rules which can be applied; set the others aside.
+
+        One which is live, as the previous release accepted it, stays: its index
+        is added to ``keep`` and it is reported in ``kept_live``. The others can
+        never install, so they are added to ``rejected`` as permanent.
+        """
+        if not isinstance(raw_rules, list):
+            raise ValidationError("rules must be a list")
+        usable: list[dict[str, Any]] = []
+        keys: set[tuple[int, MatchSpec]] = set()
+        unusable: list[dict[str, Any]] = []
+        for raw in raw_rules:
+            try:
+                spec = RuleSpec.from_dict(raw)
+                for sid in (spec.match.dst_ipset_id, spec.match.src_ipset_id):
+                    if sid not in (None, IPSET_NONE) and sid not in source_names:
+                        raise ValidationError(f"Snapshot cannot identify IP set #{sid}")
+                if (spec.order, spec.match) in keys:
+                    raise ValidationError("Snapshot contains duplicate rule keys")
+            except ValidationError as exc:
+                match = raw.get("match") if isinstance(raw, dict) else None
+                sets = {f: match.get(f) for f in ("dst_ipset_id", "src_ipset_id")} if isinstance(match, dict) else {}
+                sets = {f: source_names[sid] for f, sid in sets.items() if type(sid) is int and sid in source_names}
+                unusable.append({"rule": raw, "ipsets": sets, "error": str(exc), "at": time.time(),
+                                 "permanent": True})
+                continue
+            keys.add((spec.order, spec.match))
+            usable.append({**raw, "match": raw.get("match") or {}})
+        if not unusable:
+            return usable
+
+        # Live rules are compared as export_state() saved them: a rule which does
+        # not parse has no MatchSpec. Earlier decoders saved a depth without substr as 0.
+        def key(order: Any, match: dict[str, Any]) -> str:
+            match = {k: v for k, v in match.items() if v is not None}
+            if match.get("substr") is None:
+                match.pop("substr_max_depth", None)
+            return json.dumps([order, match], sort_keys=True)
+
+        wanted = {key(order, match.to_dict()) for order, match in keys}
+        live: dict[str, list[int]] = {}
+        for rule in self._raw_dump_rules():
+            live.setdefault(key(rule.order, rule.match.to_dict()), []).append(rule.rule_index)
+        for entry in unusable:
+            raw = entry["rule"]
+            match = raw.get("match") if isinstance(raw, dict) else None
+            saved = key(raw.get("order"), match) if isinstance(match, dict) else None
+            # A duplicate of a usable rule is left to the reconcile.
+            if saved in live and saved not in wanted:
+                keep.update(live[saved])
+                kept_live.append({"order": raw.get("order"), "error": entry["error"]})
+            else:
+                rejected.append(entry)
+        return usable
+
+    def _resolve_redirects(
+        self, raw_rules: list[Any], *, keep_gone: bool = False
+    ) -> tuple[list[Any], list[tuple[dict[str, Any], str]]]:
+        """Point saved redirect targets at the current index of the named interface.
+
+        Returns the usable rules, without the name, and (original rule, error)
+        for those whose interface is gone. Rules saved without a name keep
+        their index, as do, with keep_gone, those saved after it was gone.
+        """
+        if not any(isinstance(r, dict) and "redirect_interface" in r for r in raw_rules):
+            return raw_rules, []
+        indices = {name: idx for idx, name in self._interface_names().items()}
+        usable: list[Any] = []
+        unresolved: list[tuple[dict[str, Any], str]] = []
+        for raw in raw_rules:
+            if not isinstance(raw, dict) or "redirect_interface" not in raw:
+                usable.append(raw)
+                continue
+            rule = dict(raw)
+            name = rule.pop("redirect_interface")
+            if name is None and keep_gone:
+                usable.append(rule)
+            elif name in indices:
+                rule["action"] = {**rule["action"], "redirect_sw_if_index": indices[name]}
+                usable.append(rule)
+            else:
+                label = "is gone" if name is None else f"{name!r} is not present"
+                unresolved.append((raw, f"redirect interface {label}"))
+        return usable, unresolved
+
+    def retry_rules(
+        self, entries: list[dict[str, Any]], *, dropped: list[dict[str, Any]] | None = None
+    ) -> list[dict[str, Any]]:
+        """Try to install quarantined rules; return the entries which still fail.
+
+        Entries which expired, or whose (order, match) is already live, are dropped
+        and, with ``dropped``, appended there with the reason.
+        """
+        with self._lock:
+            pending = []
+            for entry in entries:
+                try:
+                    usable, unresolved = self._resolve_redirects([entry["rule"]])
+                    if unresolved:
+                        raise ValidationError(unresolved[0][1])
+                    raw = dict(usable[0])
+                    set_ids = {s["name"]: s["set_id"] for s in self.list_ipsets()}
+                    for field, name in entry.get("ipsets", {}).items():
+                        if name not in set_ids:
+                            raise ValidationError(f"IP set {name!r} no longer exists")
+                        raw["match"] = {**raw["match"], field: set_ids[name]}
+                    spec = RuleSpec.from_dict(raw)
+                    if spec.action.ttl_sec and "expires_at" in raw:
+                        remaining = min(spec.action.ttl_sec, math.ceil(float(raw["expires_at"]) - time.time()))
+                        if remaining <= 0:
+                            if dropped is not None:
+                                dropped.append({"entry": entry, "reason": "expired"})
+                            continue
+                        spec = replace(spec, action=replace(spec.action, ttl_sec=remaining))
+                    self.add_rule(spec)
+                except RecoveryRequiredError:
+                    raise
+                except DuplicateRuleError:
+                    if dropped is not None:
+                        dropped.append({"entry": entry, "reason": "superseded"})
+                    continue
+                except (BackendError, ValidationError) as exc:
+                    pending.append({**entry, "error": str(exc)})
+            return pending
+
+    def _del_unless_expired(self, rule_index: int, action: ActionSpec) -> None:
+        """Delete a rule seen live before; a timed one may have expired since.
+
+        Any other rule that is missing was deleted by somebody else, so what was seen of
+        the other rules may be outdated too, and the caller must not go on.
+        """
+        try:
+            self._raw_del_rule(rule_index)
+        except NotFoundError:
+            if not action.ttl_sec:
+                raise
+
+    def _reconcile_rules(
+        self, desired: list[RuleSpec], ttl_limits: dict[tuple[int, MatchSpec], int] | None = None,
+        refused: list[tuple[RuleSpec, str]] | None = None, keep: set[int] | None = None,
+    ) -> None:
+        """Only remove or replace drift; leave unchanged rules and counters alone."""
+        ttl_limits = ttl_limits or {}
+        wanted = {(r.order, r.match): r for r in desired if ttl_limits.get((r.order, r.match), 1) > 0}
+        remove: list[RuleRecord] = []
+        for rule in self._raw_dump_rules():
+            if keep and rule.rule_index in keep:
+                continue
+            key = (rule.order, rule.match)
+            spec = wanted.get(key)
+            remaining = ttl_limits.get(key)
+            if spec is not None and (spec == rule.to_spec() if remaining is None else (
+                rule.matches_spec(spec) and 0 < rule.stats.remaining_ttl_sec <= remaining + 1
+            )):
+                del wanted[key]
+            else:
+                remove.append(rule)
+        for rule in remove:
+            self._del_unless_expired(rule.rule_index, rule.action)
+        additions = [replace(r, action=replace(r.action, ttl_sec=ttl_limits[key])) if key in ttl_limits else r
+                     for key, r in wanted.items()]
+        if not additions:
+            return
+        if refused is None:
+            if self._raw_add_batch(additions) != len(additions):
+                raise BackendError("Could not install all desired rules")
+            return
+        try:
+            if self._raw_add_batch(additions) == len(additions):
+                return
+        except RecoveryRequiredError:
+            raise
+        except (BackendError, ValidationError):
+            pass
+        # A batch does not say which rule it refused: add the missing ones singly.
+        live = {(r.order, r.match) for r in self._raw_dump_rules()}
+        for spec in additions:
+            if (spec.order, spec.match) in live:
+                continue
+            try:
+                self._raw_add_rule(spec)
+            except RecoveryRequiredError:
+                raise
+            except (BackendError, ValidationError) as exc:
+                refused.append((spec, str(exc)))
+
+    @contextmanager
+    def rule_transaction(self, *, scrub: bool = False) -> Iterator[None]:
+        """Compensate rule changes and optionally scrub changes, without touching IP sets."""
+        with self._lock:
+            observed = self._raw_dump_rules()
+            captured_at = time.monotonic()
+            before = [r.to_spec() for r in observed]
+            before_scrub = self.get_scrub_config() if scrub else None
+
+            def compensate() -> None:
+                elapsed = int(time.monotonic() - captured_at)
+                self._reconcile_rules(before, {(r.order, r.match): r.stats.remaining_ttl_sec - elapsed
+                                               for r in observed if r.action.ttl_sec})
+                if before_scrub is not None and self.get_scrub_config() != before_scrub:
+                    self.set_scrub_config(before_scrub)
+
+            with self._rollback(compensate):
+                yield
 
     def get_datapath(self) -> dict[str, Any]:
         """Compute live Dirty (Ingress) -> Spillway -> Clean (Egress) datapath topology."""
@@ -299,40 +893,69 @@ class FastACLBackend(ABC):
             rules.sort(key=functools.cmp_to_key(rule_precedence_cmp))
             return rules
 
+    def _ip6_sets(self, specs: list[RuleSpec]) -> set[int]:
+        if all(s.match.dst_ipset_id is None and s.match.src_ipset_id is None for s in specs):
+            return set()
+        return {s["set_id"] for s in self.list_ipsets() if s["is_ip6"]}
+
     def add_rule(self, spec: RuleSpec) -> RuleRecord:
-        with self._lock:
+        with self.rule_transaction():
+            match = _stored_match(spec.match, self._ip6_sets([spec]))
             existing = self._raw_dump_rules()
             for r in existing:
-                if r.order == spec.order and r.match == spec.match:
+                if r.order == spec.order and r.match == match:
                     raise DuplicateRuleError(
                         f"Duplicate rule: order={spec.order} with the same match already exists "
                         f"(rule #{r.rule_index})"
                     )
             self._raw_add_rule(spec)
             for r in self.list_rules():
-                if r.order == spec.order and r.match == spec.match:
+                if r.order == spec.order and r.match == match:
                     return r
             raise BackendError("Rule was added but could not be read back from backend")
 
     def add_rules_batch(self, specs: list[RuleSpec]) -> dict[str, Any]:
         if not specs:
             return {"requested": 0, "added": 0, "skipped_duplicates": 0}
-        with self._lock:
+        with self.rule_transaction():
+            # VPP counts only the rules it installed: a duplicate and a refusal (e.g. no
+            # memory) both lower n_added, so tell them apart by the duplicates expected.
+            live = {(r.order, r.match): r for r in self._raw_dump_rules()}
+            ip6_sets = self._ip6_sets(specs)
+            keys = {(spec.order, _stored_match(spec.match, ip6_sets)) for spec in specs}
+            new = len(keys - live.keys())
+            # A timed rule may expire before VPP gets the batch: what repeats it is new then.
+            timed = sum(1 for key in keys & live.keys() if live[key].action.ttl_sec)
             n_added = self._raw_add_batch(specs)
+            if not new <= n_added <= new + timed:
+                # Raised inside the transaction, so the rules VPP did take are removed again.
+                raise IncompleteBatchError(f"VPP installed {n_added} of {new} new rules; no rule was changed")
             return {
                 "requested": len(specs),
                 "added": n_added,
-                "skipped_duplicates": max(0, len(specs) - n_added),
+                "skipped_duplicates": len(specs) - n_added,
             }
 
     def delete_rule(self, rule_index: int) -> None:
         with self._lock:
             self._raw_del_rule(rule_index)
 
+    def delete_rule_if_matches(self, rule_index: int, spec: RuleSpec) -> bool:
+        """Check a remembered index under the same lock as Web UI rule mutations."""
+        with self._lock:
+            for rule in self.list_rules():
+                if rule.rule_index == rule_index and rule.matches_spec(spec):
+                    try:
+                        self.delete_rule(rule_index)
+                    except NotFoundError:
+                        return False
+                    return True
+            return False
+
     def delete_rules_bulk(self, rule_indices: list[int]) -> dict[str, Any]:
         deleted: list[int] = []
         not_found: list[int] = []
-        with self._lock:
+        with self.rule_transaction():
             for idx in dict.fromkeys(rule_indices):
                 try:
                     self._raw_del_rule(idx)
@@ -347,18 +970,19 @@ class FastACLBackend(ABC):
 
     def update_rule(self, rule_index: int, new_spec: RuleSpec) -> RuleRecord:
         """Update an existing rule. Hitless (add-before-delete) whenever (order, match) changes."""
-        with self._lock:
+        with self.rule_transaction():
             rules = self._raw_dump_rules()
             by_idx = {r.rule_index: r for r in rules}
             old = by_idx.get(rule_index)
             if old is None:
                 raise NotFoundError(f"Rule #{rule_index} not found")
+            match = _stored_match(new_spec.match, self._ip6_sets([new_spec]))
 
-            same_key = old.order == new_spec.order and old.match == new_spec.match
+            same_key = old.order == new_spec.order and old.match == match
             if not same_key:
                 # Check for collision with another rule before mutating
                 for r in rules:
-                    if r.rule_index != rule_index and r.order == new_spec.order and r.match == new_spec.match:
+                    if r.rule_index != rule_index and r.order == new_spec.order and r.match == match:
                         raise DuplicateRuleError(
                             f"Cannot update rule #{rule_index}: rule #{r.rule_index} already has "
                             f"order={new_spec.order} and the same match"
@@ -369,18 +993,10 @@ class FastACLBackend(ABC):
             else:
                 # Same (order, match): action or sampling changed — delete then re-add
                 self._raw_del_rule(rule_index)
-                try:
-                    self._raw_add_rule(new_spec)
-                except Exception:
-                    # Best-effort restore
-                    try:
-                        self._raw_add_rule(old.to_spec())
-                    except Exception:
-                        pass
-                    raise
+                self._raw_add_rule(new_spec)
 
             for r in self.list_rules():
-                if r.order == new_spec.order and r.match == new_spec.match:
+                if r.order == new_spec.order and r.match == match:
                     return r
             raise BackendError("Updated rule could not be read back from backend")
 
@@ -392,13 +1008,14 @@ class FastACLBackend(ABC):
         start: int = 10,
         step: int = 10,
     ) -> dict[str, Any]:
-        """Reorder rules hitlessly (add new order before deleting old order whenever non-colliding).
+        """Reorder without removing a rule or inverting unchanged precedence pairs.
 
         Provide either:
         - `ordered_indices`: rule indices in desired sequence -> assigned `start, start+step, ...`
         - `assignments`: explicit list of `(rule_index, new_order)` pairs
         """
-        with self._lock:
+        with self.rule_transaction():
+            listed_at = time.monotonic()
             rules = self._raw_dump_rules()
             by_idx = {r.rule_index: r for r in rules}
 
@@ -420,68 +1037,100 @@ class FastACLBackend(ABC):
             else:
                 raise ValidationError("Either ordered_indices or assignments is required")
 
-            # Validate final state has no duplicate (order, match) pairs
+            old_orders = {idx: r.order for idx, r in by_idx.items()}
+            final_orders = old_orders | target_orders
             final_keys: set[tuple[int, MatchSpec]] = set()
-            for r in rules:
-                eff_order = target_orders.get(r.rule_index, r.order)
-                key = (eff_order, r.match)
+            for idx, order in final_orders.items():
+                if not 0 <= order <= U32_MAX:
+                    raise ValidationError(f"order must be between 0 and {U32_MAX}")
+                key = (order, by_idx[idx].match)
                 if key in final_keys:
-                    raise DuplicateRuleError(
-                        f"Reorder would create duplicate (order={eff_order}, match)"
-                    )
+                    raise DuplicateRuleError(f"Reorder would create duplicate (order={order}, match)")
                 final_keys.add(key)
 
-            # Determine moves where order actually changes
-            pending: dict[int, tuple[RuleRecord, int]] = {}
-            for idx, new_order in target_orders.items():
-                rec = by_idx[idx]
-                if rec.order != new_order:
-                    pending[idx] = (rec, new_order)
-
-            if not pending:
+            moved = sum(old_orders[idx] != order for idx, order in final_orders.items())
+            if not moved:
                 return {"moved": 0, "rules": self.list_rules(), "remapped": {}}
 
-            moved_targets = [(rec.rule_index, new_order, rec.match) for rec, new_order in pending.values()]
-            active_keys: set[tuple[int, MatchSpec]] = {(r.order, r.match) for r in rules}
-            moved = 0
+            match_keys = {idx: _dataplane_match_key(r.match) for idx, r in by_idx.items()}
 
-            # Phase 1: hitless moves (add new order before deleting old order)
-            while pending:
-                progressed = False
-                for idx in list(pending.keys()):
-                    rec, new_order = pending[idx]
-                    new_key = (new_order, rec.match)
-                    if new_key not in active_keys:
-                        new_spec = RuleSpec(order=new_order, match=rec.match, action=rec.action)
-                        self._raw_add_rule(new_spec)
-                        self._raw_del_rule(rec.rule_index)
-                        active_keys.discard((rec.order, rec.match))
-                        active_keys.add(new_key)
-                        del pending[idx]
-                        moved += 1
-                        progressed = True
-                if not progressed:
-                    break
+            def ranked(orders: dict[int, int]) -> list[int]:
+                result = sorted(by_idx, key=lambda idx: (orders[idx], match_keys[idx]))
+                for a, b in zip(result, result[1:]):
+                    if orders[a] == orders[b] and match_keys[a] == match_keys[b]:
+                        # A re-add can allocate a different pool index, so index-only
+                        # ties between noncanonical matches cannot be planned safely.
+                        raise ValidationError("Cannot reorder rules tied on dataplane order and match")
+                return result
 
-            # Phase 2: pure swap cycles (identical match swapping orders)
-            if pending:
-                cycle_items = list(pending.values())
-                for rec, _ in cycle_items:
-                    self._raw_del_rule(rec.rule_index)
-                specs = [
-                    RuleSpec(order=new_order, match=rec.match, action=rec.action)
-                    for rec, new_order in cycle_items
+            def sweep(current: dict[int, int], destination: dict[int, int], rank: list[int]) -> list[int]:
+                # Earlier moves take effect at add, later moves at delete. Work
+                # from each end of the destination ranking so neither end crosses
+                # a rule that should stay ahead of it (or behind it, respectively).
+                return [idx for idx in rank if destination[idx] < current[idx]] + [
+                    idx for idx in reversed(rank) if destination[idx] > current[idx]
                 ]
-                self._raw_add_batch(specs)
-                moved += len(cycle_items)
+
+            def seconds_left(idx: int) -> int:
+                return by_idx[idx].stats.remaining_ttl_sec - int(time.monotonic() - listed_at)
+
+            def apply(indices: list[int], orders: dict[int, int], installed: dict[int, int]) -> None:
+                for idx in indices:
+                    r, action = by_idx[idx], by_idx[idx].action
+                    if action.ttl_sec:
+                        # Moving is not renewing: keep the remaining lifetime. A rule about to expire
+                        # stays: its index may already belong to a rule added here.
+                        left = seconds_left(idx)
+                        if left <= 1 or idx not in installed:
+                            continue
+                        action = replace(action, ttl_sec=left)
+                    elif idx not in installed:
+                        raise NotFoundError(f"Rule #{idx} not found")
+                    self._raw_add_rule(RuleSpec(order=orders[idx], match=r.match, action=action))
+                    self._del_unless_expired(installed[idx], action)
+
+            old_rank, final_rank = ranked(old_orders), ranked(final_orders)
+            moves = sweep(old_orders, final_orders, final_rank)
+            installed = {idx: idx for idx in by_idx}
+            active_keys = {(r.order, r.match) for r in rules}
+            for idx in moves:
+                key = (final_orders[idx], by_idx[idx].match)
+                if key in active_keys:
+                    # The direct sweep collides. Pack rules into an empty band
+                    # in old precedence order, then sweep out in final order.
+                    # A rule leaving the band takes its final precedence against
+                    # every rule still in the band, even if their orders flip.
+                    base = 0
+                    occupied = set(old_orders.values()) | set(final_orders.values())
+                    for order in sorted(occupied):
+                        if order - base >= len(rules):
+                            break
+                        base = order + 1
+                    if base + len(rules) - 1 > U32_MAX:
+                        raise BackendError("No free order band for hitless reorder")
+                    staging = {idx: base + i for i, idx in enumerate(old_rank)}
+                    moves = sweep(staging, final_orders, final_rank)
+                    apply(sweep(old_orders, staging, old_rank), staging, installed)
+                    staged_indices = {r.order: r.rule_index for r in self._raw_dump_rules()}
+                    installed = {idx: staged_indices[order] for idx, order in staging.items() if order in staged_indices}
+                    break
+                active_keys.remove((old_orders[idx], by_idx[idx].match))
+                active_keys.add(key)
+
+            apply(moves, final_orders, installed)
 
             final_rules = self.list_rules()
             by_key = {(r.order, r.match): r.rule_index for r in final_rules}
-            remapped: dict[int, int] = {}
-            for old_idx, new_order, match in moved_targets:
-                new_idx = by_key.get((new_order, match))
-                if new_idx is not None:
-                    remapped[old_idx] = new_idx
+            for idx, order in final_orders.items():
+                if (order, by_idx[idx].match) not in by_key and (
+                    not by_idx[idx].action.ttl_sec or seconds_left(idx) > 1
+                ):
+                    raise BackendError(f"Rule #{idx} was lost while reordering; no rule was changed")
+            remapped = {
+                idx: by_key[(final_orders[idx], by_idx[idx].match)]
+                for idx in moves
+                if (final_orders[idx], by_idx[idx].match) in by_key
+            }
             return {"moved": moved, "rules": final_rules, "remapped": remapped}
 
 
@@ -537,6 +1186,8 @@ class VPPBackend(FastACLBackend):
         self.client_name = client_name
         self._vpp: Any = vpp_client
         self._owns_client = vpp_client is None
+        self._recovery_required = False
+        self._known_ipsets: dict[int, tuple[str, set[str]]] = {}
         self._if_rate_prev: dict[str, tuple[float, int, int, int, int]] = {}
         if self._vpp is None:
             self._connect()
@@ -555,33 +1206,115 @@ class VPPBackend(FastACLBackend):
             jsonfiles.append(str(fastacl_json))
 
         client = VPPApiClient(apifiles=jsonfiles, server_address=self.api_socket)
-        client.connect(self.client_name)
+        try:
+            client.connect(self.client_name)
+        except OSError as exc:
+            self._disconnect(client)
+            raise RecoveryRequiredError("Could not connect to VPP API socket") from exc
         self._vpp = client
 
-    def _ensure_connected(self) -> Any:
+    @property
+    def recovery_required(self) -> bool:
+        return self._recovery_required
+
+    @staticmethod
+    def _disconnect(client: Any) -> None:
+        try:
+            client.disconnect()
+        except Exception:
+            pass
+
+    def _require_recovery(self) -> None:
+        self._invalidate()
+
+    def _invalidate(self) -> None:
+        client, self._vpp = self._vpp, None
+        self._recovery_required = True
+        self._known_ipsets.clear()
+        self._if_rate_prev.clear()
+        if self._owns_client and client is not None:
+            self._disconnect(client)
+
+    def reconnect_and_reconcile(
+        self, desired: dict[str, Any] | None = None, *, vpp_client: Any = None
+    ) -> dict[str, Any]:
+        """Reconnect explicitly and push committed state. Never replay the failed call.
+
+        Only a connect or transport failure leaves normal operations gated. Once
+        connected, rules which cannot be applied are skipped and listed under
+        "rejected" (unmappable scrub references under "scrub_errors"), and any
+        other failure to apply the state is reported as "error". If using
+        externally owned PAPI clients, pass a fresh, already connected client for
+        each recovery. Without a committed snapshot (fresh install) only
+        reconnect; live rules configured out-of-band are then left untouched.
+        """
+        with self._lock:
+            self._invalidate()
+            result: dict[str, Any] = {"restored_rules": 0, "restored_ipsets": 0}
+            try:
+                if vpp_client is not None:
+                    self._vpp = vpp_client
+                    self._owns_client = False
+                elif self._owns_client:
+                    self._connect()
+                else:
+                    raise BackendError("Recovery requires a replacement VPP client")
+            except Exception:
+                self._invalidate()
+                raise
+            if desired is not None:
+                rejected: list[dict[str, Any]] = []
+                try:
+                    # The live contents may be partial/unknown, so they are not a valid
+                    # rollback target. Force unknown IP sets to the committed contents.
+                    result = self._apply_state(desired, force_entries=True, rejected=rejected)
+                    if rejected:
+                        result["rejected"] = rejected
+                except (OSError, RecoveryRequiredError):
+                    self._invalidate()
+                    raise
+                except Exception as exc:
+                    result["error"] = f"{type(exc).__name__}: {exc}"
+            self._recovery_required = False
+            return result
+
+    def _api_call(self, method: str, **kwargs: Any) -> Any:
         if self._vpp is None:
-            self._connect()
-        return self._vpp
+            raise RecoveryRequiredError("VPP unavailable; reconnect and reconcile committed state")
+        try:
+            return getattr(self._vpp.api, method)(**kwargs)
+        except OSError as exc:
+            self._invalidate()
+            raise RecoveryRequiredError("VPP API connection lost; operation outcome is unknown") from exc
 
     def _cli(self, cmd: str) -> str:
-        vpp = self._ensure_connected()
-        r = vpp.api.cli_inband(cmd=cmd)
+        r = self._api_call("cli_inband", cmd=cmd)
         if r.retval != 0:
             raise BackendError(f"VPP CLI '{cmd}' failed (rv={r.retval}): {r.reply}")
         return str(r.reply)
 
     def close(self) -> None:
         with self._lock:
-            if self._owns_client and self._vpp is not None:
-                try:
-                    self._vpp.disconnect()
-                except Exception:
-                    pass
-                self._vpp = None
+            self._invalidate()
+
+    def _interface_names(self) -> dict[int, str]:
+        return {int(sw.sw_if_index): str(sw.interface_name).rstrip("\x00")
+                for sw in self._api_call("sw_interface_dump")}
+
+    def _filtered_names(self) -> set[str]:
+        out = self._cli("show fastacl interface")
+        if "no interfaces" in out.lower():
+            return set()
+        return {name for line in out.splitlines() if (name := line.strip())}
+
+    def interface_filters(self) -> dict[str, tuple[int, bool]]:
+        # Not from list_interfaces(), whose rates cover the time since its last call.
+        with self._lock:
+            filtered = self._filtered_names()
+            return {name: (index, name in filtered) for index, name in self._interface_names().items()}
 
     def _raw_dump_rules(self) -> list[RuleRecord]:
-        vpp = self._ensure_connected()
-        details = vpp.api.fastacl_rule_dump()
+        details = self._api_call("fastacl_rule_dump")
         out: list[RuleRecord] = []
         for d in details:
             out.append(
@@ -606,17 +1339,18 @@ class VPPBackend(FastACLBackend):
         return out
 
     def _raw_add_rule(self, spec: RuleSpec) -> None:
-        vpp = self._ensure_connected()
-        r = vpp.api.fastacl_rule_add(
+        r = self._api_call(
+            "fastacl_rule_add",
             order=spec.order,
             match=spec.match.to_vpp_api(),
             action=spec.action.to_vpp_api(),
         )
+        if r.retval == VPP_TABLE_TOO_BIG:
+            raise IncompleteBatchError(TABLE_FULL)
         if r.retval != 0:
             raise BackendError(f"fastacl_rule_add failed with retval={r.retval}")
 
     def _raw_add_batch(self, specs: list[RuleSpec]) -> int:
-        vpp = self._ensure_connected()
         entries = [
             {
                 "order": s.order,
@@ -630,15 +1364,17 @@ class VPPBackend(FastACLBackend):
         chunk_size = 512
         for off in range(0, len(entries), chunk_size):
             chunk = entries[off : off + chunk_size]
-            r = vpp.api.fastacl_rule_add_batch(count=len(chunk), rules=chunk)
+            r = self._api_call("fastacl_rule_add_batch", count=len(chunk), rules=chunk)
+            # Callers run in a rule transaction, which removes what this and earlier chunks added.
+            if r.retval == VPP_TABLE_TOO_BIG:
+                raise IncompleteBatchError(TABLE_FULL)
             if r.retval != 0:
-                raise BackendError(f"fastacl_rule_add_batch failed with retval={r.retval}")
+                raise IncompleteBatchError(f"VPP refused the rule batch (retval={r.retval}); no rule was changed")
             total_added += int(r.n_added)
         return total_added
 
     def _raw_del_rule(self, rule_index: int) -> None:
-        vpp = self._ensure_connected()
-        r = vpp.api.fastacl_rule_del(rule_index=rule_index)
+        r = self._api_call("fastacl_rule_del", rule_index=rule_index)
         if r.retval != 0:
             # Check if it didn't exist
             existing = {rec.rule_index for rec in self._raw_dump_rules()}
@@ -647,15 +1383,13 @@ class VPPBackend(FastACLBackend):
             raise BackendError(f"fastacl_rule_del({rule_index}) failed with retval={r.retval}")
 
     def _raw_del_all_rules(self) -> None:
-        vpp = self._ensure_connected()
-        r = vpp.api.fastacl_rule_del_all()
+        r = self._api_call("fastacl_rule_del_all")
         if r.retval != 0:
             raise BackendError(f"fastacl_rule_del_all failed with retval={r.retval}")
 
     def get_counters(self) -> dict[str, Any]:
         with self._lock:
-            vpp = self._ensure_connected()
-            r = vpp.api.fastacl_counters_get()
+            r = self._api_call("fastacl_counters_get")
             if r.retval != 0:
                 raise BackendError(f"fastacl_counters_get failed with retval={r.retval}")
             total_p = int(r.total_processed)
@@ -688,29 +1422,20 @@ class VPPBackend(FastACLBackend):
 
     def clear_counters(self) -> None:
         with self._lock:
-            vpp = self._ensure_connected()
-            r = vpp.api.fastacl_counters_clear()
+            r = self._api_call("fastacl_counters_clear")
             if r.retval != 0:
                 raise BackendError(f"fastacl_counters_clear failed with retval={r.retval}")
 
     def list_interfaces(self) -> list[dict[str, Any]]:
         with self._lock:
-            vpp = self._ensure_connected()
-            enabled_names: set[str] = set()
-            out = self._cli("show fastacl interface")
-            if "no interfaces" not in out.lower():
-                for line in out.splitlines():
-                    name = line.strip()
-                    if name:
-                        enabled_names.add(name)
-
+            enabled_names = self._filtered_names()
             modes = parse_show_mode(self._cli("show mode"))
             addrs = parse_show_interface_address(self._cli("show interface address"))
             stats = parse_show_interface_counters(self._cli("show interface"))
             now = time.monotonic()
 
             ifaces: list[dict[str, Any]] = []
-            for sw in vpp.api.sw_interface_dump():
+            for sw in self._api_call("sw_interface_dump"):
                 name = str(sw.interface_name).rstrip("\x00")
                 flags = int(sw.flags)
                 admin_up = bool(flags & 1)
@@ -778,8 +1503,8 @@ class VPPBackend(FastACLBackend):
 
     def set_interface(self, sw_if_index: int, enable: bool) -> None:
         with self._lock:
-            vpp = self._ensure_connected()
-            r = vpp.api.fastacl_interface_enable_disable(
+            r = self._api_call(
+                "fastacl_interface_enable_disable",
                 sw_if_index=sw_if_index, enable_disable=bool(enable)
             )
             if r.retval != 0:
@@ -794,8 +1519,7 @@ class VPPBackend(FastACLBackend):
 
     def get_engine_status(self) -> dict[str, Any]:
         with self._lock:
-            vpp = self._ensure_connected()
-            ver_reply = vpp.api.show_version()
+            ver_reply = self._api_call("show_version")
             vpp_version = str(getattr(ver_reply, "version", "unknown")).rstrip("\x00")
 
             tuples_info = self.get_tuples()
@@ -829,15 +1553,13 @@ class VPPBackend(FastACLBackend):
 
     def set_rule_stats(self, enable: bool) -> None:
         with self._lock:
-            vpp = self._ensure_connected()
-            r = vpp.api.fastacl_rule_stats_set(enable=bool(enable))
+            r = self._api_call("fastacl_rule_stats_set", enable=bool(enable))
             if r.retval != 0:
                 raise BackendError(f"fastacl_rule_stats_set failed with retval={r.retval}")
 
     def set_psample(self, enable: bool) -> None:
         with self._lock:
-            vpp = self._ensure_connected()
-            r = vpp.api.fastacl_psample_enable(enable=bool(enable))
+            r = self._api_call("fastacl_psample_enable", enable=bool(enable))
             if r.retval != 0:
                 raise BackendError(
                     f"fastacl_psample_enable({enable}) failed (rv={r.retval}); "
@@ -846,9 +1568,8 @@ class VPPBackend(FastACLBackend):
 
     def list_ipsets(self) -> list[dict[str, Any]]:
         with self._lock:
-            vpp = self._ensure_connected()
             out: list[dict[str, Any]] = []
-            for d in vpp.api.fastacl_ipset_dump():
+            for d in self._api_call("fastacl_ipset_dump"):
                 name = str(d.name).rstrip("\x00")
                 out.append(
                     {
@@ -861,48 +1582,73 @@ class VPPBackend(FastACLBackend):
             out.sort(key=lambda s: s["set_id"])
             return out
 
-    def create_ipset(self, name: str, is_ip6: bool = False) -> dict[str, Any]:
-        clean = name.strip()
-        if not clean or len(clean) >= 64:
-            raise ValidationError("IP set name must be 1..63 characters")
+    def _ipset_entries(self, info: dict[str, Any]) -> list[str] | None:
+        if not info["n_entries"]:
+            return []
+        cached = self._known_ipsets.get(info["set_id"])
+        if cached and cached[0] == info["name"] and len(cached[1]) == info["n_entries"]:
+            return sorted(cached[1])
+        return None
+
+    def _write_ipset(self, method: str, set_id: int, **kwargs: Any) -> Any:
+        """Call an IP set write; record the set unless the write certainly did not happen."""
+        written = True
+        try:
+            r = self._api_call(method, set_id=int(set_id), **kwargs)
+            written = r.retval == 0
+            return r
+        except ValueError:  # vpp_papi could not encode the arguments, so it sent nothing
+            written = False
+            raise
+        finally:
+            if written:
+                self._written_ipsets.add(int(set_id))
+
+    def create_ipset(self, name: str, is_ip6: bool = False, *, legacy_name: bool = False) -> dict[str, Any]:
+        clean = _check_new_ipset_name(name, legacy_name)
         with self._lock:
-            vpp = self._ensure_connected()
-            r = vpp.api.fastacl_ipset_create(name=clean, is_ip6=bool(is_ip6))
+            r = self._api_call("fastacl_ipset_create", name=clean, is_ip6=bool(is_ip6))
             if r.retval != 0:
                 raise BackendError(f"fastacl_ipset_create({clean!r}) failed (rv={r.retval})")
-            return {"set_id": int(r.set_id), "name": clean, "is_ip6": bool(is_ip6), "n_entries": 0}
+            sid = int(r.set_id)
+            self._known_ipsets[sid] = (clean, set())
+            self._written_ipsets.add(sid)
+            return {"set_id": sid, "name": clean, "is_ip6": bool(is_ip6), "n_entries": 0}
 
     def delete_ipset(self, set_id: int) -> None:
         with self._lock:
-            vpp = self._ensure_connected()
-            r = vpp.api.fastacl_ipset_del(set_id=int(set_id))
+            r = self._write_ipset("fastacl_ipset_del", set_id)
             if r.retval != 0:
                 raise BackendError(
                     f"fastacl_ipset_del({set_id}) failed (rv={r.retval}); set may be in use by a rule"
                 )
+            self._known_ipsets.pop(set_id, None)
 
     def clear_ipset(self, set_id: int) -> None:
         with self._lock:
-            vpp = self._ensure_connected()
-            r = vpp.api.fastacl_ipset_clear(set_id=int(set_id))
+            r = self._write_ipset("fastacl_ipset_clear", set_id)
             if r.retval != 0:
                 raise BackendError(f"fastacl_ipset_clear({set_id}) failed (rv={r.retval})")
+            if set_id in self._known_ipsets:
+                self._known_ipsets[set_id][1].clear()
 
     def ipset_entry_add_del(self, set_id: int, prefix: str, is_add: bool = True) -> None:
         with self._lock:
-            vpp = self._ensure_connected()
-            r = vpp.api.fastacl_ipset_entry_add_del(
-                set_id=int(set_id), is_add=bool(is_add), prefix=prefix.strip()
+            r = self._write_ipset(
+                "fastacl_ipset_entry_add_del", set_id, is_add=bool(is_add), prefix=prefix.strip()
             )
             if r.retval != 0:
                 raise BackendError(
                     f"fastacl_ipset_entry_add_del({set_id}, {prefix!r}, {is_add}) failed (rv={r.retval})"
                 )
+            cached = self._known_ipsets.get(set_id)
+            if cached is not None:
+                canonical = str(ipaddress.ip_network(prefix, strict=False))
+                (cached[1].add if is_add else cached[1].discard)(canonical)
 
     def get_scrub_config(self) -> dict[str, Any]:
         with self._lock:
-            vpp = self._ensure_connected()
-            r = vpp.api.fastacl_scrub_config_get()
+            r = self._api_call("fastacl_scrub_config_get")
             if r.retval != 0:
                 raise BackendError(f"fastacl_scrub_config_get failed (rv={r.retval})")
             return {
@@ -923,8 +1669,8 @@ class VPPBackend(FastACLBackend):
         with self._lock:
             cur = self.get_scrub_config()
             merged = {**cur, **cfg}
-            vpp = self._ensure_connected()
-            r = vpp.api.fastacl_scrub_config_set(
+            r = self._api_call(
+                "fastacl_scrub_config_set",
                 syn_cookie_enabled=bool(merged.get("syn_cookie_enabled", False)),
                 dns_tc_enabled=bool(merged.get("dns_tc_enabled", False)),
                 udp_knock_enabled=bool(merged.get("udp_knock_enabled", False)),
@@ -1333,6 +2079,8 @@ class MockBackend(FastACLBackend):
     def _raw_dump_rules(self) -> list[RuleRecord]:
         self._maybe_tick_traffic()
         now = time.monotonic()
+        for idx in [idx for idx, expires in self._rule_expires.items() if expires <= now]:
+            self._raw_del_rule(idx)
         out: list[RuleRecord] = []
         for r in self._rules.values():
             st = RuleStats(**r.stats.to_dict())
@@ -1352,8 +2100,9 @@ class MockBackend(FastACLBackend):
         return out
 
     def _raw_add_rule(self, spec: RuleSpec) -> None:
+        match = _stored_match(spec.match, {sid for sid, s in self._ipsets.items() if s["is_ip6"]})
         for r in self._rules.values():
-            if r.order == spec.order and r.match == spec.match:
+            if r.order == spec.order and r.match == match:
                 raise DuplicateRuleError("duplicate rule")
         if spec.match.dst_ipset_id is not None and spec.match.dst_ipset_id not in self._ipsets:
             raise ValidationError(f"Unknown dst_ipset_id {spec.match.dst_ipset_id}")
@@ -1367,7 +2116,7 @@ class MockBackend(FastACLBackend):
         self._rules[idx] = RuleRecord(
             rule_index=idx,
             order=spec.order,
-            match=spec.match,
+            match=match,
             action=spec.action,
             stats=RuleStats(generation=self._generation, remaining_ttl_sec=spec.action.ttl_sec),
         )
@@ -1386,9 +2135,11 @@ class MockBackend(FastACLBackend):
         if rule_index not in self._rules:
             raise NotFoundError(f"Rule #{rule_index} not found")
         del self._rules[rule_index]
+        self._rule_expires.pop(rule_index, None)
 
     def _raw_del_all_rules(self) -> None:
         self._rules.clear()
+        self._rule_expires.clear()
 
     def get_counters(self) -> dict[str, Any]:
         with self._lock:
@@ -1584,10 +2335,8 @@ class MockBackend(FastACLBackend):
                 for sid, s in sorted(self._ipsets.items())
             ]
 
-    def create_ipset(self, name: str, is_ip6: bool = False) -> dict[str, Any]:
-        clean = name.strip()
-        if not clean or len(clean) >= 64:
-            raise ValidationError("IP set name must be 1..63 characters")
+    def create_ipset(self, name: str, is_ip6: bool = False, *, legacy_name: bool = False) -> dict[str, Any]:
+        clean = _check_new_ipset_name(name, legacy_name)
         with self._lock:
             for s in self._ipsets.values():
                 if s["name"] == clean:
@@ -1595,6 +2344,7 @@ class MockBackend(FastACLBackend):
             sid = self._next_ipset_id
             self._next_ipset_id += 1
             self._ipsets[sid] = {"name": clean, "is_ip6": bool(is_ip6), "entries": set()}
+            self._written_ipsets.add(sid)
             return {"set_id": sid, "name": clean, "is_ip6": bool(is_ip6), "n_entries": 0, "entries": []}
 
     def delete_ipset(self, set_id: int) -> None:
@@ -1605,12 +2355,14 @@ class MockBackend(FastACLBackend):
                 if r.match.dst_ipset_id == set_id or r.match.src_ipset_id == set_id:
                     raise BackendError(f"IP set #{set_id} is referenced by rule #{r.rule_index}")
             del self._ipsets[set_id]
+            self._written_ipsets.add(set_id)
 
     def clear_ipset(self, set_id: int) -> None:
         with self._lock:
             if set_id not in self._ipsets:
                 raise NotFoundError(f"IP set #{set_id} not found")
             self._ipsets[set_id]["entries"].clear()
+            self._written_ipsets.add(set_id)
 
     def ipset_entry_add_del(self, set_id: int, prefix: str, is_add: bool = True) -> None:
         import ipaddress as _ipa
@@ -1632,6 +2384,7 @@ class MockBackend(FastACLBackend):
                 s["entries"].add(norm)
             else:
                 s["entries"].discard(norm)
+            self._written_ipsets.add(set_id)
 
     def get_scrub_config(self) -> dict[str, Any]:
         with self._lock:

@@ -79,6 +79,20 @@ fastacl_per_worker_rule_reset (fastacl_main_t *fsm, u32 rule_index)
   }
 }
 
+void
+fastacl_per_worker_rule_reset_all (fastacl_main_t *fsm)
+{
+  vlib_clear_combined_counters (&fsm->rule_counters);
+
+  /* Keep the statseg columns and generations, but release private high-water storage. */
+  foreach_fastacl_per_worker (pw, fsm)
+  {
+#define _(v) vec_free (pw->v);
+    foreach_fastacl_per_worker_rule_vec
+#undef _
+  }
+}
+
 static void
 fastacl_rule_counter_read (fastacl_main_t *fsm, u32 rule_index, u64 *packets, u64 *bytes)
 {
@@ -194,6 +208,9 @@ fastacl_clear_counters (void)
   f64 now = vlib_time_now (fsm->vlib_main);
   fastacl_rule_t *rule;
 
+  /* Per-worker scrub tables are read from the packet path: quiesce the workers
+   * while the state is zeroed. */
+  vlib_worker_thread_barrier_sync (fsm->vlib_main);
   fastacl_per_worker_clear (fsm);
 
   pool_foreach (rule, fsm->rules)
@@ -206,6 +223,7 @@ fastacl_clear_counters (void)
   clib_memset (&fsm->counters, 0, sizeof (fsm->counters));
   fastacl_snapshot_reset (&fsm->counters.processed_rate, now);
   fastacl_snapshot_reset (&fsm->counters.dropped_rate, now);
+  vlib_worker_thread_barrier_release (fsm->vlib_main);
 }
 
 static void

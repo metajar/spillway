@@ -27,6 +27,7 @@ export class RulesTable {
     this.filter = "all";
     this.search = "";
     this.dragSourceId = null;
+    this.editingOrder = false;
 
     this.tbody = document.getElementById("rules-tbody");
     this.selectAll = document.getElementById("select-all-rules");
@@ -314,6 +315,8 @@ export class RulesTable {
   render() {
     const visible = this.getVisibleRules();
     this._updateBulkBar();
+    // A poll must not replace the row being dragged or the order being typed.
+    if (this.editingOrder || this.dragSourceId !== null) return;
 
     if (!visible.length) {
       const msg = this.rules.length
@@ -456,6 +459,7 @@ export class RulesTable {
     input.max = "4294967295";
     input.value = String(rule.order);
     input.className = "mono order-inline-input";
+    this.editingOrder = true;
     pillBtn.replaceWith(input);
     input.focus();
     input.select();
@@ -464,6 +468,7 @@ export class RulesTable {
     const finish = async (save) => {
       if (committed) return;
       committed = true;
+      this.editingOrder = false;
       const newOrder = Number(input.value);
       if (!save || !Number.isInteger(newOrder) || newOrder < 0 || newOrder === rule.order) {
         this.render();

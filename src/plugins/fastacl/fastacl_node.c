@@ -102,10 +102,10 @@ typedef enum
 static_always_inline fastacl_apply_result_t
 fastacl_apply_rule (fastacl_main_t *fsm, u32 rule_index, u8 action_type, int is_traced,
 		    vlib_main_t *vm, vlib_buffer_t *b0, int is_l2, f64 now, u32 pkt_bytes,
-		    ip4_header_t *pkt_ip, int is_ip6, u32 *n_matched, u32 *n_dropped,
-		    u32 *n_policed, u32 *n_per_src_rl, u32 *n_shadow, u32 *n_redirected,
-		    u32 *trace_rule_index, u32 *trace_rule_order, u8 *trace_action_type,
-		    u8 *trace_shadow, u16 *drop_err_out, fastacl_per_worker_t *per_worker)
+		    ip4_header_t *pkt_ip, int is_ip6, u16 l3_avail, u16 *outer_csum, u32 *n_matched,
+		    u32 *n_dropped, u32 *n_shadow, u32 *n_redirected, u32 *trace_rule_index,
+		    u32 *trace_rule_order, u8 *trace_action_type, u8 *trace_shadow,
+		    u16 *drop_err_out, fastacl_per_worker_t *per_worker)
 {
   if (PREDICT_TRUE (fsm->rule_stats_enabled) && PREDICT_TRUE (rule_index < fsm->rule_counter_len))
     vlib_increment_combined_counter (&fsm->rule_counters, vm->thread_index, rule_index, 1,
@@ -137,7 +137,6 @@ fastacl_apply_rule (fastacl_main_t *fsm, u32 rule_index, u8 action_type, int is_
       if (!fastacl_policer_check (fsm, per_worker, rule_index, &rule->action, pkt_bytes, now))
 	{
 	  (*n_dropped)++;
-	  (*n_policed)++;
 	  per_worker->total_policed++;
 	  *drop_err_out = FASTACL_ERROR_POLICED;
 	  return FASTACL_APPLY_DROP;
@@ -146,18 +145,17 @@ fastacl_apply_rule (fastacl_main_t *fsm, u32 rule_index, u8 action_type, int is_
 	  !fastacl_per_src_rl_check (per_worker, rule_index, &rule->action, pkt_ip, is_ip6, now))
 	{
 	  (*n_dropped)++;
-	  (*n_per_src_rl)++;
 	  per_worker->total_per_src_rl++;
 	  *drop_err_out = FASTACL_ERROR_PER_SRC_RL;
 	  return FASTACL_APPLY_DROP;
 	}
       if (rule->action.set_dscp_valid)
-	fastacl_rewrite_dscp (pkt_ip, is_ip6, rule->action.set_dscp);
+	fastacl_rewrite_dscp (pkt_ip, is_ip6, rule->action.set_dscp, l3_avail, outer_csum);
       return FASTACL_APPLY_FORWARD;
 
     case FASTACL_ACTION_TYPE_REDIRECT:
       if (rule->action.set_dscp_valid)
-	fastacl_rewrite_dscp (pkt_ip, is_ip6, rule->action.set_dscp);
+	fastacl_rewrite_dscp (pkt_ip, is_ip6, rule->action.set_dscp, l3_avail, outer_csum);
       (*n_redirected)++;
       per_worker->total_redirected++;
       if (rule->action.redirect_sw_if_index != ~0u)
@@ -181,13 +179,12 @@ fastacl_apply_rule (fastacl_main_t *fsm, u32 rule_index, u8 action_type, int is_
 	  !fastacl_per_src_rl_check (per_worker, rule_index, &rule->action, pkt_ip, is_ip6, now))
 	{
 	  (*n_dropped)++;
-	  (*n_per_src_rl)++;
 	  per_worker->total_per_src_rl++;
 	  *drop_err_out = FASTACL_ERROR_PER_SRC_RL;
 	  return FASTACL_APPLY_DROP;
 	}
       if (PREDICT_FALSE (rule->action.set_dscp_valid))
-	fastacl_rewrite_dscp (pkt_ip, is_ip6, rule->action.set_dscp);
+	fastacl_rewrite_dscp (pkt_ip, is_ip6, rule->action.set_dscp, l3_avail, outer_csum);
       return FASTACL_APPLY_FORWARD;
 
     default:
@@ -240,23 +237,34 @@ fastacl_parse_ip6 (fastacl_parsed_t *p, vlib_buffer_t *b, ip6_header_t *ip6, u16
 		   u32 chain_avail)
 {
   ip6_ext_hdr_chain_t chain;
-  u16 claimed = clib_net_to_host_u16 (ip6->payload_length) + (u16) sizeof (ip6_header_t);
+  u32 claimed = (u32) clib_net_to_host_u16 (ip6->payload_length) + sizeof (ip6_header_t);
 
   p->is_ip6 = 1;
   p->pkt_ttl = ip6->hop_limit;
   p->pkt_ip_id = 0;
   p->pkt_dscp = ip6_dscp_network_order (ip6);
-  p->pkt_len = clib_min (claimed, avail);
-  p->ip_len = (u16) clib_min ((u32) claimed, chain_avail);
+  p->pkt_len = clib_min (claimed, (u32) avail);
+  p->ip_len = (u16) clib_min (clib_min (claimed, chain_avail), (u32) 0xffff);
   p->pkt_proto = ip6->protocol;
   p->pkt_frag_flags = 0;
   p->l4 = NULL;
 
+  if (p->pkt_len <= sizeof (ip6_header_t))
+    return; /* nothing follows the fixed header */
+
+  /* ip6_ext_header_walk is bounded by the buffer, not by pkt_len. For a decapped
+   * packet the outer length can end first, so apply the same limits here. */
+  if (sizeof (ip6_header_t) + ip6_ext_header_len_s (ip6->protocol, ip6 + 1) > p->pkt_len)
+    return;
+
   int last = ip6_ext_header_walk (b, ip6, IP_PROTOCOL_IPV6_FRAGMENTATION, &chain);
   if (last < 0)
     return;
+  while (chain.length > 1 && chain.eh[chain.length - 1].offset >= p->pkt_len)
+    chain.length--;
 
-  if (chain.eh[last].protocol == IP_PROTOCOL_IPV6_FRAGMENTATION)
+  if (chain.eh[last].protocol == IP_PROTOCOL_IPV6_FRAGMENTATION &&
+      (u32) chain.eh[last].offset + sizeof (ip6_frag_hdr_t) <= p->pkt_len)
     {
       ip6_frag_hdr_t *fh = (ip6_frag_hdr_t *) ((u8 *) ip6 + chain.eh[last].offset);
       u16 frag_off = ip6_frag_hdr_offset (fh);
@@ -331,6 +339,7 @@ fastacl_peel_tunnel (vlib_main_t *vm, vlib_buffer_t *b, fastacl_parsed_t *p)
     return;
 
   const u8 *inner = 0;
+  u16 *outer_csum = 0;
   u16 inner_avail = 0;
 
   if (p->pkt_proto == IP_PROTOCOL_IP_IN_IP || p->pkt_proto == IP_PROTOCOL_IPV6)
@@ -343,6 +352,8 @@ fastacl_peel_tunnel (vlib_main_t *vm, vlib_buffer_t *b, fastacl_parsed_t *p)
       if (p->l4_bytes < 4)
 	return;
       u16 flags_ver = (u16) (((u16) p->l4[0] << 8) | p->l4[1]);
+      if (flags_ver & 0x4000u)
+	return; /* routing/SRE present: the header length is not static */
       u16 proto = (u16) (((u16) p->l4[2] << 8) | p->l4[3]);
       u16 hdr_len = 4;
       if (flags_ver & 0x8000u)
@@ -355,6 +366,8 @@ fastacl_peel_tunnel (vlib_main_t *vm, vlib_buffer_t *b, fastacl_parsed_t *p)
 	  p->l4_bytes >= hdr_len + sizeof (ip4_header_t))
 	{
 	  inner = p->l4 + hdr_len;
+	  if (flags_ver & 0x8000u)
+	    outer_csum = (u16 *) (p->l4 + 4);
 	  inner_avail = (u16) (p->l4_bytes - hdr_len);
 	}
     }
@@ -383,6 +396,9 @@ fastacl_peel_tunnel (vlib_main_t *vm, vlib_buffer_t *b, fastacl_parsed_t *p)
 	  p->l4_bytes >= ofs + sizeof (ip4_header_t))
 	{
 	  inner = p->l4 + ofs;
+	  udp_header_t *udp = (udp_header_t *) p->l4;
+	  if (udp->checksum) /* zero: the sender did not compute one */
+	    outer_csum = &udp->checksum;
 	  inner_avail = (u16) (p->l4_bytes - ofs);
 	}
     }
@@ -390,17 +406,26 @@ fastacl_peel_tunnel (vlib_main_t *vm, vlib_buffer_t *b, fastacl_parsed_t *p)
   if (!inner)
     return;
 
+  /* inner_avail is the readable first-segment part; the inner packet itself may
+   * continue into chained buffers, as far as the outer packet does. */
+  u32 inner_chain_avail = p->ip_len - (u32) (inner - (const u8 *) p->ip0);
   u8 ver = inner[0] >> 4;
   if (ver == 4 && inner_avail >= sizeof (ip4_header_t))
     {
       p->ip0 = (ip4_header_t *) inner;
-      fastacl_parse_ip4 (p, p->ip0, inner_avail, inner_avail);
+      p->l3_avail = inner_avail;
+      p->decapped = 1;
+      p->outer_csum = outer_csum;
+      fastacl_parse_ip4 (p, p->ip0, inner_avail, inner_chain_avail);
       fastacl_parse_l4_ports (p);
     }
   else if (ver == 6 && inner_avail >= sizeof (ip6_header_t))
     {
       p->ip0 = (ip4_header_t *) inner;
-      fastacl_parse_ip6 (p, b, (ip6_header_t *) inner, inner_avail, inner_avail);
+      p->l3_avail = inner_avail;
+      p->decapped = 1;
+      p->outer_csum = outer_csum;
+      fastacl_parse_ip6 (p, b, (ip6_header_t *) inner, inner_avail, inner_chain_avail);
       fastacl_parse_l4_ports (p);
     }
 }
@@ -410,13 +435,13 @@ fastacl_parse_packet (vlib_main_t *vm, fastacl_main_t *fsm, vlib_buffer_t *b, fa
 		      int is_l2, u16 l2_ofs)
 {
   ip4_header_t *ip0 = (ip4_header_t *) ((u8 *) vlib_buffer_get_current (b) + l2_ofs);
-  u8 version = (ip0->ip_version_and_header_length >> 4);
   u16 avail = (b->current_length > l2_ofs) ? (u16) (b->current_length - l2_ofs) : 0;
   u32 chain_len = vlib_buffer_length_in_chain (vm, b);
   u32 chain_avail = (chain_len > l2_ofs) ? chain_len - l2_ofs : 0;
 
   clib_memset (p, 0, sizeof (*p));
   p->ip0 = ip0;
+  p->l3_avail = avail;
 
   fastacl_extract_vlan (b, p, is_l2, l2_ofs);
 
@@ -426,10 +451,19 @@ fastacl_parse_packet (vlib_main_t *vm, fastacl_main_t *fsm, vlib_buffer_t *b, fa
       return;
     }
 
+  u8 version = (ip0->ip_version_and_header_length >> 4);
+
   if (PREDICT_TRUE (version == 4))
     fastacl_parse_ip4 (p, ip0, avail, chain_avail);
   else if (version == 6)
-    fastacl_parse_ip6 (p, b, (ip6_header_t *) ip0, avail, chain_avail);
+    {
+      if (PREDICT_FALSE (avail < sizeof (ip6_header_t)))
+	{
+	  p->unparseable = 1;
+	  return;
+	}
+      fastacl_parse_ip6 (p, b, (ip6_header_t *) ip0, avail, chain_avail);
+    }
   else
     {
       p->unparseable = 1;
@@ -465,8 +499,8 @@ fastacl_node_inline (vlib_main_t *vm, vlib_node_runtime_t *node, vlib_frame_t *f
   u16 nexts[VLIB_FRAME_SIZE], *next = nexts;
   u32 n_matched = 0, n_dropped = 0, n_passed = 0, n_unparseable = 0;
   u32 n_sampled = 0, n_sample_fail = 0;
-  u32 n_policed = 0, n_per_src_rl = 0, n_shadow = 0, n_redirected = 0;
-  u32 n_scrub_challenged = 0, n_scrub_dropped = 0;
+  u32 n_shadow = 0, n_redirected = 0;
+  u32 n_scrub_challenged = 0, n_scrub_tunnelled = 0;
   u64 n_bytes_processed = 0, n_bytes_dropped = 0;
 
   vlib_get_buffers (vm, from, bufs, n_left);
@@ -522,7 +556,7 @@ fastacl_node_inline (vlib_main_t *vm, vlib_node_runtime_t *node, vlib_frame_t *f
 	      u16 drop_err = FASTACL_ERROR_DROPPED;
 	      fastacl_apply_result_t res = fastacl_apply_rule (
 		fsm, ri, action_type, is_traced, vm, b[0], is_l2, now, b0_bytes, p_cur.ip0,
-		p_cur.is_ip6, &n_matched, &n_dropped, &n_policed, &n_per_src_rl, &n_shadow,
+		p_cur.is_ip6, p_cur.l3_avail, p_cur.outer_csum, &n_matched, &n_dropped, &n_shadow,
 		&n_redirected, &trace_ri, &trace_order, &trace_action, &trace_shadow, &drop_err,
 		per_worker);
 	      if (res == FASTACL_APPLY_DROP)
@@ -535,10 +569,12 @@ fastacl_node_inline (vlib_main_t *vm, vlib_node_runtime_t *node, vlib_frame_t *f
 		  next0 = FASTACL_NEXT_INTERFACE_OUTPUT;
 		}
 	    }
-	  else if (PREDICT_FALSE (active_scrub_on))
+	  else if (PREDICT_FALSE (active_scrub_on) &&
+		   !clib_bitmap_get (fsm->scrub_disabled_interfaces,
+				     vnet_buffer (b[0])->sw_if_index[VLIB_RX]))
 	    {
-	      fastacl_scrub_verdict_t sv =
-		fastacl_scrub_active_check (fsm, per_worker, b[0], &p_cur, is_l2, now);
+	      fastacl_scrub_verdict_t sv = fastacl_scrub_active_check (
+		fsm, per_worker, b[0], &p_cur, is_l2, now, &n_scrub_tunnelled);
 	      if (sv == FASTACL_SCRUB_RESPOND)
 		{
 		  next0 = FASTACL_NEXT_INTERFACE_OUTPUT;
@@ -549,7 +585,6 @@ fastacl_node_inline (vlib_main_t *vm, vlib_node_runtime_t *node, vlib_frame_t *f
 		  next0 = FASTACL_NEXT_DROP;
 		  b[0]->error = node->errors[FASTACL_ERROR_SCRUB_DROPPED];
 		  n_dropped++;
-		  n_scrub_dropped++;
 		}
 	      else
 		n_passed++;
@@ -586,13 +621,12 @@ fastacl_node_inline (vlib_main_t *vm, vlib_node_runtime_t *node, vlib_frame_t *f
   vlib_node_increment_counter (vm, node->node_index, FASTACL_ERROR_UNPARSEABLE, n_unparseable);
   vlib_node_increment_counter (vm, node->node_index, FASTACL_ERROR_SAMPLED, n_sampled);
   vlib_node_increment_counter (vm, node->node_index, FASTACL_ERROR_SAMPLE_FAIL, n_sample_fail);
-  vlib_node_increment_counter (vm, node->node_index, FASTACL_ERROR_POLICED, n_policed);
-  vlib_node_increment_counter (vm, node->node_index, FASTACL_ERROR_PER_SRC_RL, n_per_src_rl);
   vlib_node_increment_counter (vm, node->node_index, FASTACL_ERROR_SHADOW, n_shadow);
   vlib_node_increment_counter (vm, node->node_index, FASTACL_ERROR_REDIRECTED, n_redirected);
   vlib_node_increment_counter (vm, node->node_index, FASTACL_ERROR_SCRUB_CHALLENGED,
 			       n_scrub_challenged);
-  vlib_node_increment_counter (vm, node->node_index, FASTACL_ERROR_SCRUB_DROPPED, n_scrub_dropped);
+  vlib_node_increment_counter (vm, node->node_index, FASTACL_ERROR_SCRUB_TUNNELLED,
+			       n_scrub_tunnelled);
 
   return frame->n_vectors;
 }

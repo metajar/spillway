@@ -7,8 +7,8 @@
   <meta name="description" content="Complete introduction to DDoS scrubbing: volumetric amplification, SYN floods, dirty-in/clean-out scrubbing topologies, BGP unicast diversion vs RTBH vs FlowSpec, L2 bridged vs L3 routed inline scrubbing, and active L4 challenges.">
   <link rel="icon" type="image/svg+xml" href="../favicon.svg">
   <link rel="stylesheet" href="../assets/css/tokens.css">
-  <link rel="stylesheet" href="../assets/css/site.css">
-  <link rel="stylesheet" href="../assets/css/docs.css">
+  <link rel="stylesheet" href="../assets/css/site.css?v=1.0">
+  <link rel="stylesheet" href="../assets/css/docs.css?v=1.0">
 </head>
 <body>
   <a class="skip-link" href="#main-content">Skip to main content</a>
@@ -74,7 +74,7 @@
         <div class="docs-nav-title">Automation &amp; Reference</div>
         <ul class="docs-nav-list">
           <li><a href="gobgp-and-automation.html"><span class="nav-code">06</span> GoBGP, VIPs &amp; Fleet</a></li>
-          <li><a href="reference.html"><span class="nav-code">07</span> CLI, API &amp; 100G Tuning</a></li>
+          <li><a href="reference.html"><span class="nav-code">07</span> CLI, API &amp; Tuning</a></li>
         </ul>
       </div>
     </aside>
@@ -100,15 +100,15 @@
         </header>
 
         <h2 id="what-is-scrubbing">What is DDoS scrubbing?</h2>
-        <p>A Distributed Denial of Service (DDoS) attack tries to exhaust one of three finite resources on your network: <strong>link bandwidth (bps)</strong>, <strong>packet-processing rate (pps)</strong>, or <strong>connection state tables (memory/CPU)</strong>. A <em>DDoS scrubber</em> sits in front of your protected prefixes, receives raw "dirty" Internet traffic, discards or challenges malicious packets at wire speed, and forwards only "clean" traffic onward to your origin servers.</p>
+        <p>A Distributed Denial of Service (DDoS) attack tries to exhaust one of three finite resources on your network: <strong>link bandwidth (bps)</strong>, <strong>packet-processing rate (pps)</strong>, or <strong>connection state tables (memory/CPU)</strong>. A <em>DDoS scrubber</em> sits in front of your protected prefixes, receives raw "dirty" Internet traffic, discards or challenges malicious packets, and forwards only "clean" traffic onward to your origin servers.</p>
         <p>Think of a hydroelectric dam's <strong>spillway</strong>: during normal flow, traffic moves smoothly down the mainline. When a sudden volumetric flood hits, the spillway diverts the destructive surge away from the turbines so the power station stays online without ever shutting down.</p>
 
-        <h2 id="why-firewalls-fail">Why traditional firewalls and Linux iptables fail at 100G</h2>
+        <h2 id="why-firewalls-fail">Why traditional firewalls and Linux iptables fail under a flood</h2>
         <p>A common mistake when building a first mitigation node is placing a stateful firewall (or Linux <code>iptables</code> / <code>nftables</code> with <code>conntrack</code>) in front of an edge link. Under a 20–148 Mpps small-packet flood, stateful kernel stacks collapse for three concrete reasons:</p>
         <ul>
           <li><strong>Conntrack table exhaustion:</strong> Every spoofed TCP SYN or random-source UDP packet allocates a state entry in kernel memory. At 10 million spoofed sources per second, the state table fills in milliseconds and legitimate users get dropped.</li>
           <li><strong>Per-packet Linux kernel overhead:</strong> Interrupts, <code>sk_buff</code> allocations, context switches, and locks cap standard Linux forwarding well below 100 Gbps small-frame line rate (148.8 Mpps at 64B Ethernet frames).</li>
-          <li><strong>Linear rule scans (O(N)):</strong> Evaluating 50,000 ACL rules sequentially per packet destroys CPU throughput. Spillway avoids all three by running <strong>statelessly in userspace via FD.io VPP + DPDK</strong> with an <strong>O(distinct mask shapes)</strong> TupleMerge classifier.</li>
+          <li><strong>Linear rule scans (O(N)):</strong> Evaluating 50,000 ACL rules sequentially per packet destroys CPU throughput. Spillway is built to avoid all three by running <strong>statelessly in userspace via FD.io VPP + DPDK</strong> with an <strong>O(distinct mask shapes)</strong> TupleMerge classifier.</li>
         </ul>
 
         <h2 id="attack-taxonomy">Anatomy of real DDoS attacks</h2>
@@ -208,9 +208,9 @@
         </div>
 
         <h3>1. Always-On Inline (Bump-in-the-Wire or Routed Edge)</h3>
-        <p>Every packet entering your network passes continuously through Spillway—either as an <strong>L2 bridged cross-connect</strong> (transparent bump-in-the-wire with zero IP renumbering needed) or as an <strong>L3 routed hop</strong>. Because Spillway attaches to both <code>l2-input-ip4/6</code> and <code>ip4/6-unicast</code> from one datapath, switching a port between bridged and routed requires zero plugin reconfiguration.</p>
+        <p>Every packet entering your network passes continuously through Spillway—either as an <strong>L2 bridged cross-connect</strong> (transparent bump-in-the-wire with zero IP renumbering needed) or as an <strong>L3 routed hop</strong>. Because Spillway attaches to both <code>l2-input-ip4/6</code> and <code>ip4/6-unicast</code> from one datapath, the same rules apply in both modes. After you change the L2 mode of a port, disable and re-enable fastacl on it.</p>
         <ul>
-          <li><strong>Best for:</strong> Dedicated servers, colocation racks, game/VoIP hosts, or smaller ASNs up to 100–400 Gbps that want zero-second mitigation latency with no BGP convergence delay.</li>
+          <li><strong>Best for:</strong> Dedicated servers, colocation racks, game/VoIP hosts, or smaller ASNs that want mitigation without a BGP convergence delay.</li>
         </ul>
 
         <h3>2. On-Demand BGP Unicast Diversion (Scrubbing Center)</h3>
@@ -245,7 +245,7 @@
               <tr>
                 <td><strong>BGP FlowSpec (RFC 8955 / 8956)</strong></td>
                 <td>Distribute granular L3/L4 filter rules (prefix + protocol + ports + TCP flags + length + action) over BGP to routers and scrubbers.</td>
-                <td>Surgical dropping or policing upstream before links saturate. Hardware router TCAMs hold limited FlowSpec entries; Spillway enforces <strong>1,000,000+ rules in VPP</strong>.</td>
+                <td>Surgical dropping or policing upstream before links saturate. Hardware router TCAMs hold limited FlowSpec entries; Spillway keeps its rules in memory: the default limit is 1,048,576, and we tested up to 200,000. See <a href="reference.html#known-limits">Known limits</a>.</td>
               </tr>
               <tr>
                 <td><strong>Inline Active Scrubbing (Spillway)</strong></td>
@@ -261,15 +261,15 @@
         <p>Every feature in Spillway's data plane is intentionally engineered to work <strong>100% asymmetrically</strong>:</p>
         <ul>
           <li><strong>FlowSpec rules, offsets, IP sets, and policers</strong> only need to inspect ingress packets.</li>
-          <li><strong>Stateless TCP SYN Cookies</strong> generate the SYN-ACK directly from the scrubber's RX interface, verify the client's ACK cryptographically, cache the verified source IP, and let subsequent packets flow cleanly without ever needing to see server-to-client return packets.</li>
+          <li><strong>Stateless TCP SYN Cookies</strong> generate the SYN-ACK directly from the scrubber's RX interface, verify the client's ACK cryptographically, cache the verified source (for IPv6 its whole <code>/64</code>), and let subsequent packets flow cleanly without ever needing to see server-to-client return packets.</li>
           <li><strong>DNS TC=1 and UDP First-Packet Knock</strong> similarly operate purely on ingress packets without requiring symmetric return visibility.</li>
         </ul>
 
         <h2 id="safe-operations">Operational safety: Shadow Mode, Pre-Drop Sampling &amp; Snapshots</h2>
         <p>Under a live attack, a typo in a drop rule can cause a self-inflicted outage worse than the DDoS itself. Spillway gives operators four guardrails built directly into the workflow:</p>
         <ol>
-          <li><strong>Shadow Mode (Dry-Run):</strong> Add <code>shadow</code> to any new rule to count exact packet/byte matches at line rate <em>without</em> dropping a single packet. Verify hit rates, then click <strong>Enforce</strong> when confident.</li>
-          <li><strong>Pre-Action <code>psample</code> Tapping:</strong> Attach <code>sample 1000</code> to a drop rule to mirror 1-in-1000 matched packets to Linux netlink <em>before</em> VPP discards them—so you can inspect dropped packets in <code>tcpdump</code>/Wireshark and prove zero false positives.</li>
+          <li><strong>Shadow Mode (Dry-Run):</strong> Add <code>shadow</code> to any new rule to count exact packet/byte matches <em>without</em> dropping a single packet. Verify hit rates, then click <strong>Enforce</strong> when confident.</li>
+          <li><strong>Pre-Action <code>psample</code> Tapping:</strong> Attach <code>sample 1000</code> to a drop rule to mirror 1-in-1000 matched packets to Linux netlink <em>before</em> VPP discards them—so you can inspect dropped packets with any <code>psample</code> reader and look for false positives.</li>
           <li><strong>Hitless Reordering:</strong> When you drag or edit a rule's precedence order, Spillway installs the updated rule <em>before</em> removing the old one via VPP's worker-barrier binary API so protection never blinks.</li>
           <li><strong>1-Click Snapshots &amp; Auto-Expire TTL:</strong> Checkpoint your clean baseline before an incident, and set <code>ttl-sec 900</code> on emergency mitigations so temporary drops expire cleanly on their own.</li>
         </ol>
@@ -291,7 +291,7 @@
       <div class="toc-heading">On this page</div>
       <ul class="toc-list">
         <li><a href="#what-is-scrubbing">What is DDoS scrubbing?</a></li>
-        <li><a href="#why-firewalls-fail">Why firewalls fail at 100G</a></li>
+        <li><a href="#why-firewalls-fail">Why firewalls fail under a flood</a></li>
         <li><a href="#attack-taxonomy">Anatomy of real attacks</a></li>
         <li><a href="#scrubbing-topologies">Inline vs BGP diversion</a></li>
         <li><a href="#rtbh-vs-flowspec">RTBH vs FlowSpec vs Scrubbing</a></li>
@@ -310,6 +310,6 @@
     </div>
   </footer>
 
-  <script type="module" src="../assets/js/site.js"></script>
+  <script type="module" src="../assets/js/site.js?v=1.0"></script>
 </body>
 </html>

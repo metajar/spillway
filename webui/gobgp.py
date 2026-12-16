@@ -5,7 +5,9 @@ from __future__ import annotations
 
 import ipaddress
 import json
+import math
 import os
+import re
 import shutil
 import subprocess
 import tempfile
@@ -14,7 +16,10 @@ import time
 from pathlib import Path
 from typing import Any
 
-from .models import ActionSpec, MatchSpec, RuleSpec, ValidationError
+from .models import (
+    U32_MAX, U64_MAX, ActionSpec, MatchSpec, RuleSpec, ValidationError,
+    _bounded_text, _check_keys, _normalize_prefix, _parse_int,
+)
 
 SESSION_STATES = {
     0: "UNKNOWN",
@@ -57,13 +62,70 @@ TCP_FLAG_LETTERS = (
 )
 
 
-def _scope_communities_for_peers(target_peer_ids: list[int] | None) -> list[str]:
-    if not target_peer_ids:
+def normalize_peer_ids(target_peer_ids: list[int] | None) -> list[int]:
+    if target_peer_ids is None:
         return []
-    ids = sorted({int(pid) for pid in target_peer_ids if int(pid) > 0})
-    if not ids:
-        return []
-    return [PEER_SCOPE_SENTINEL, *[f"{PEER_SCOPE_ASN}:{pid}" for pid in ids]]
+    if not isinstance(target_peer_ids, list) or len(target_peer_ids) > 256:
+        raise ValidationError("target_peer_ids must be a list of at most 256 peer IDs")
+    return sorted({_parse_int(pid, "target_peer_id", 1, 65535) for pid in target_peer_ids})
+
+
+def _scope_communities_for_peers(ids: list[int]) -> list[str]:
+    return [PEER_SCOPE_SENTINEL, *[f"{PEER_SCOPE_ASN}:{pid}" for pid in ids]] if ids else []
+
+
+def _address(value: Any, field: str) -> ipaddress.IPv4Address | ipaddress.IPv6Address:
+    text = _bounded_text(value, field, 128).strip()
+    try:
+        if "%" not in text:
+            return ipaddress.ip_address(text)
+    except ValueError:
+        pass
+    raise ValidationError(f"{field} must be an unscoped IP address")
+
+
+def _neighbor_parameters(address, peer_asn, local_asn, families, ttl):
+    addr = str(_address(address, "neighbor_address"))
+    peer_asn = _parse_int(peer_asn, "peer_asn", 1, U32_MAX)
+    local_asn = _parse_int(local_asn, "local_asn", 0, U32_MAX) if local_asn is not None else 0
+    ttl = _parse_int(ttl, "ebgp_multihop_ttl", 0, 255)
+    if families is None or families == []:
+        families = list(AFI_SAFI_NAMES.values())
+    if (not isinstance(families, list) or len(families) > len(AFI_SAFI_NAMES)
+            or any(f not in AFI_SAFI_NAMES.values() for f in families)):
+        raise ValidationError("families must be a list of supported address families")
+    return addr, peer_asn, local_asn, families, ttl
+
+
+_WELL_KNOWN_COMMUNITIES = {"internet", "no-export", "no-advertise", "local-as", "no-export-subconfed"}
+
+
+def _unicast_parameters(prefix, nexthop, community, target_peer_ids):
+    addr, plen, version = _normalize_prefix(prefix, "prefix")
+    nh = _address(nexthop, "nexthop")
+    if version == 6 and nh.version == 4:
+        nh = ipaddress.IPv6Address("::1")  # Preserve the IPv6 fallback for IPv4 peer defaults.
+    elif version != nh.version:
+        raise ValidationError("nexthop address family must match the announced prefix")
+    community = _bounded_text(community, "community", 2048).strip()
+    values = [c.strip() for c in community.split(",") if c.strip()]
+    if len(values) > 128:
+        raise ValidationError("At most 128 communities are allowed")
+    for value in values:
+        if value in _WELL_KNOWN_COMMUNITIES:
+            continue
+        if not re.fullmatch(r"[0-9]{1,5}:[0-9]{1,5}|[0-9]{1,10}", value):
+            raise ValidationError("Invalid BGP community")
+        parts = [int(part) for part in value.split(":")]
+        if len(parts) == 2 and max(parts) <= 65535:
+            asn = parts[0]
+        elif len(parts) == 1 and parts[0] <= U32_MAX:
+            asn = parts[0] >> 16
+        else:
+            raise ValidationError("BGP community is out of range")
+        if asn == PEER_SCOPE_ASN:
+            raise ValidationError("BGP community is reserved for peer scoping")
+    return f"{addr}/{plen}", f"ipv{version}", str(nh), community, values, normalize_peer_ids(target_peer_ids)
 
 
 def _split_scope_communities(communities: list[str]) -> tuple[list[str], list[int]]:
@@ -84,20 +146,16 @@ def _split_scope_communities(communities: list[str]) -> tuple[list[str], list[in
     return user_comms, sorted(set(target_ids))
 
 
-def _format_gobgp_tcp_flags(val: Any) -> str | None:
-    if val is None or str(val).strip() == "":
+def _parse_gobgp_tcp_flags(val: Any) -> Any:
+    if not isinstance(val, str):
+        return val
+    text = _bounded_text(val, "tcp-flags", 16).strip().upper()
+    if not text:
         return None
-    if isinstance(val, str):
-        s = val.strip().upper()
-        return s if s else None
-    if isinstance(val, dict):
-        bits = int(val.get("value", 0))
-        mask = int(val.get("mask", bits))
-        letters = "".join(ch for bit, ch in TCP_FLAG_LETTERS if bits & bit)
-        if not letters:
-            return None
-        return f"={letters}" if (mask & ~bits) else letters
-    return None
+    if not re.fullmatch(r"=?[FSRPAU]{1,6}", text):
+        raise ValidationError("tcp-flags must contain only F, S, R, P, A, U and optional leading '='")
+    bits = sum(bit for bit, ch in TCP_FLAG_LETTERS if ch in text)
+    return {"value": bits, "mask": 63 if text.startswith("=") else bits}
 
 
 class GoBGPError(RuntimeError):
@@ -141,15 +199,26 @@ def _parse_numeric_ops(items: list[dict[str, Any]], max_val: int) -> tuple[int, 
 def gobgp_flowspec_entry_to_rule(
     entry: dict[str, Any], *, is_ip6: bool = False, order: int = 100
 ) -> RuleSpec | None:
-    """Convert a single GoBGP `-j global rib -a ipv4/6-flowspec` path object into a FastACL RuleSpec."""
+    """Convert a representable GoBGP path or skip a malformed/unsupported path."""
+    try:
+        return _decode_flowspec_entry(entry, is_ip6=is_ip6, order=order)
+    except (AttributeError, TypeError, ValueError, OverflowError):
+        return None
+
+
+def _decode_flowspec_entry(entry: dict[str, Any], *, is_ip6: bool, order: int) -> RuleSpec | None:
     nlri = entry.get("nlri") or {}
     comps = nlri.get("value") or []
     if not comps:
         return None
 
     m: dict[str, Any] = {"ip_version": 6 if is_ip6 else 4}
+    seen = set()
     for comp in comps:
         ctype = int(comp.get("type", 0))
+        if ctype in seen:
+            return None
+        seen.add(ctype)
         val = comp.get("value")
         if ctype == 1 and isinstance(val, dict) and val.get("prefix"):
             m["dst"] = str(val["prefix"])
@@ -159,16 +228,19 @@ def gobgp_flowspec_entry_to_rule(
             m["proto"] = int(val[0].get("value", 0))
         elif ctype == 4 and isinstance(val, list):
             rng = _parse_numeric_ops(val, 65535)
-            if rng:
-                m["either_port"] = list(rng)
+            if rng is None:
+                return None
+            m["either_port"] = list(rng)
         elif ctype == 5 and isinstance(val, list):
             rng = _parse_numeric_ops(val, 65535)
-            if rng:
-                m["dst_port"] = list(rng)
+            if rng is None:
+                return None
+            m["dst_port"] = list(rng)
         elif ctype == 6 and isinstance(val, list):
             rng = _parse_numeric_ops(val, 65535)
-            if rng:
-                m["src_port"] = list(rng)
+            if rng is None:
+                return None
+            m["src_port"] = list(rng)
         elif ctype == 7 and isinstance(val, list) and val:
             m["icmp_type"] = int(val[0].get("value", 0))
         elif ctype == 8 and isinstance(val, list) and val:
@@ -187,14 +259,18 @@ def gobgp_flowspec_entry_to_rule(
                 m["tcp_flags"] = {"value": tf_val, "mask": tf_mask}
         elif ctype == 10 and isinstance(val, list):
             rng = _parse_numeric_ops(val, 65535)
-            if rng:
-                m["pkt_len"] = list(rng)
+            if rng is None:
+                return None
+            m["pkt_len"] = list(rng)
         elif ctype == 11 and isinstance(val, list) and val:
             m["dscp"] = int(val[0].get("value", 0)) & 0x3F
         elif ctype == 12 and isinstance(val, list) and val:
             fl = int(val[0].get("value", 0)) & 0x0F
-            if fl:
-                m["fragment"] = {"flags": fl, "mask": fl}
+            if not fl:
+                return None
+            m["fragment"] = {"flags": fl, "mask": fl}
+        else:
+            return None
 
     # Parse extended community action (type 16)
     action: dict[str, Any] = {"type": "drop"}
@@ -206,7 +282,9 @@ def gobgp_flowspec_entry_to_rule(
             subtype = int(ec.get("subtype", 0))
             if etype == 128 and subtype == 6:
                 rate_Bps = float(ec.get("rate", 0))
-                if rate_Bps <= 0:
+                if not math.isfinite(rate_Bps) or rate_Bps < 0:
+                    return None
+                if rate_Bps == 0:
                     action = {"type": "drop"}
                 else:
                     action = {"type": "police", "rate_bps": max(8, int(rate_Bps * 8))}
@@ -219,83 +297,95 @@ def gobgp_flowspec_entry_to_rule(
 
 def build_gobgp_flowspec_args(spec: dict[str, Any]) -> tuple[str, list[str]]:
     """Build (afi_name, gobgp CLI tokens) for announcing/withdrawing a FlowSpec rule in GoBGP."""
-    m = spec.get("match", spec)
-    a = spec.get("action", {"type": "drop"})
+    afi, tokens, _ = _prepare_flowspec(spec)
+    return afi, tokens
 
-    dst = m.get("dst") or m.get("destination")
-    src = m.get("src") or m.get("source")
-    is_ip6 = bool(m.get("is_ip6") or m.get("ip_version") == 6)
-    if dst and ":" in str(dst):
-        is_ip6 = True
-    if src and ":" in str(src):
-        is_ip6 = True
 
-    afi = "ipv6-flowspec" if is_ip6 else "ipv4-flowspec"
-    match_tokens: list[str] = ["match"]
-    if dst:
-        net = ipaddress.ip_network(str(dst), strict=False)
-        match_tokens.extend(["destination", f"{net.network_address}/{net.prefixlen}"])
-    if src:
-        net = ipaddress.ip_network(str(src), strict=False)
-        match_tokens.extend(["source", f"{net.network_address}/{net.prefixlen}"])
+_FLOW_ALIASES = {
+    "destination": "dst", "source": "src", "protocol": "proto", "destination-port": "dst_port",
+    "source-port": "src_port", "port": "either_port", "packet-length": "pkt_len", "tcp-flags": "tcp_flags",
+}
+_FLOW_METADATA = {"action", "order", "target_peer_ids", "install_local", "announce_gobgp", "ttl_sec", "cli"}
 
-    proto = m.get("proto", m.get("protocol"))
-    if proto is not None and str(proto).strip() != "":
-        pnum = int(proto)
-        match_tokens.extend(["protocol", PROTO_TO_GOBGP.get(pnum, str(pnum))])
 
-    def _port_expr(val: Any) -> str:
-        if isinstance(val, (list, tuple)):
-            return f"={val[0]}" if val[0] == val[1] else f">={val[0]}&<={val[1]}"
-        s = str(val).strip()
-        if "-" in s:
-            lo, hi = s.split("-", 1)
-            return f">={lo.strip()}&<={hi.strip()}"
-        return s
+def _prepare_flowspec(spec: dict[str, Any]) -> tuple[str, list[str], RuleSpec]:
+    if not isinstance(spec, dict):
+        raise ValidationError("Expected FlowSpec JSON object")
+    match_data = spec.get("match", spec)
+    if not isinstance(match_data, dict):
+        raise ValidationError("FlowSpec match must be an object")
+    if "match" in spec:
+        _check_keys(spec, _FLOW_METADATA | {"match"}, "FlowSpec")
+    data: dict[str, Any] = {}
+    for key, value in match_data.items():
+        if match_data is spec and key in _FLOW_METADATA:
+            continue
+        field = _FLOW_ALIASES.get(key, key)
+        if field in data:
+            raise ValidationError(f"Duplicate FlowSpec match field: {field}")
+        data[field] = value
+    if "tcp_flags" in data:
+        raw_tf = data["tcp_flags"]
+        if isinstance(raw_tf, dict) and "mask" not in raw_tf:
+            raw_tf = {"mask": raw_tf.get("value", 0), **raw_tf}
+        data["tcp_flags"] = _parse_gobgp_tcp_flags(raw_tf)
+    match = MatchSpec.from_dict(data)
+    if (match.fragment or match.offsets or match.dst_ipset_id is not None or match.src_ipset_id is not None
+            or match.ttl or match.ip_id or match.vlan is not None or match.substr is not None
+            or match.substr_max_depth or match.negate_flags):
+        raise ValidationError("FlowSpec announcement contains unsupported match conditions")
 
-    for field, kw in (
-        ("dst_port", "destination-port"),
-        ("destination-port", "destination-port"),
-        ("src_port", "source-port"),
-        ("source-port", "source-port"),
-        ("either_port", "port"),
-        ("pkt_len", "packet-length"),
-        ("packet-length", "packet-length"),
-    ):
-        v = m.get(field)
-        if v is not None and str(v).strip() != "":
-            match_tokens.extend([kw, _port_expr(v)])
-
-    if m.get("icmp_type") is not None and str(m.get("icmp_type")).strip() != "":
-        match_tokens.extend(["icmp-type", str(int(m["icmp_type"]))])
-    if m.get("icmp_code") is not None and str(m.get("icmp_code")).strip() != "":
-        match_tokens.extend(["icmp-code", str(int(m["icmp_code"]))])
-    if m.get("dscp") is not None and str(m.get("dscp")).strip() != "":
-        match_tokens.extend(["dscp", str(int(m["dscp"]))])
-    tf = _format_gobgp_tcp_flags(m.get("tcp_flags", m.get("tcp-flags")))
-    if tf:
-        match_tokens.extend(["tcp-flags", tf])
-
-    if len(match_tokens) == 1:
+    tokens = ["match"]
+    for value, name in ((match.dst, "destination"), (match.src, "source")):
+        if value is not None:
+            tokens.extend([name, value])
+    if match.proto is not None:
+        tokens.extend(["protocol", PROTO_TO_GOBGP.get(match.proto, str(match.proto))])
+    for pair, name in ((match.dst_port, "destination-port"), (match.src_port, "source-port"),
+                       (match.either_port, "port"), (match.pkt_len, "packet-length")):
+        if pair is not None:
+            lo, hi = pair
+            tokens.extend([name, str(lo) if lo == hi else f">={lo}&<={hi}"])
+    for value, name in ((match.icmp_type, "icmp-type"), (match.icmp_code, "icmp-code"), (match.dscp, "dscp")):
+        if value is not None:
+            tokens.extend([name, str(value)])
+    if match.tcp_flags is not None:
+        bits, mask = match.tcp_flags
+        if not bits or bits & ~mask or mask & ~63:
+            raise ValidationError("Unsupported FlowSpec TCP flag value/mask")
+        letters = "".join(ch for bit, ch in TCP_FLAG_LETTERS if bits & bit)
+        tokens.extend(["tcp-flags", f"={letters}" if mask & ~bits else letters])
+    if len(tokens) == 1:
         raise ValidationError("FlowSpec announcement requires at least one match condition (e.g., dst, proto, port)")
 
-    # Action tokens
-    then_tokens = ["then"]
-    act_type = a.get("type", "drop") if isinstance(a, dict) else str(a)
-    if isinstance(a, dict) and "rate-limit" in a:
-        rl = int(a["rate-limit"])
-        if rl <= 0:
-            then_tokens.append("discard")
-        else:
-            then_tokens.extend(["rate-limit", str(rl)])
-    elif act_type == "police" and isinstance(a, dict) and int(a.get("rate_bps", 0)) > 0:
-        then_tokens.extend(["rate-limit", str(max(1, int(a["rate_bps"]) // 8))])
-    elif act_type == "redirect" and isinstance(a, dict) and a.get("set_dscp") is not None:
-        then_tokens.extend(["mark", str(int(a["set_dscp"]))])
+    raw_action = spec.get("action", "drop")
+    tokens.append("then")
+    if isinstance(raw_action, dict) and "rate-limit" in raw_action:
+        _check_keys(raw_action, {"rate-limit"}, "FlowSpec action")
+        rate = _parse_int(raw_action["rate-limit"], "rate-limit", 0, U64_MAX // 8)
+        action = ActionSpec(type="police", rate_bps=rate * 8) if rate else ActionSpec()
+    elif isinstance(raw_action, dict) and "traffic-action" in raw_action:
+        _check_keys(raw_action, {"traffic-action"}, "FlowSpec action")
+        if raw_action["traffic-action"] != "discard":
+            raise ValidationError("Unsupported FlowSpec traffic-action")
+        action = ActionSpec()
     else:
-        then_tokens.append("discard")
-
-    return afi, match_tokens + then_tokens
+        if isinstance(raw_action, dict):
+            raw_action = {"type": "drop", **raw_action}
+        action = ActionSpec.from_dict(raw_action)
+    if action.type == "police" and action.rate_bps > 0:
+        tokens.extend(["rate-limit", str(max(1, action.rate_bps // 8))])
+    elif action.type == "redirect" and action.set_dscp is not None:
+        tokens.extend(["mark", str(action.set_dscp)])
+    elif action.type == "drop":
+        tokens.append("discard")
+    else:
+        raise ValidationError("Unsupported FlowSpec action: expected drop, bit-rate policing, or DSCP marking")
+    afi = f"ipv{match.ip_version}-flowspec"
+    order = _parse_int(spec.get("order", 90), "order", 0, U32_MAX)
+    # Local-install metadata: ingest_bgp_flowspec_json ints ttl_sec, so validate it here.
+    _parse_int(spec.get("ttl_sec", 0), "ttl_sec", 0, U32_MAX)
+    return afi, tokens, RuleSpec(order=order, match=match, action=action)
 
 
 class GoBGPClient:
@@ -465,17 +555,18 @@ class GoBGPClient:
         families: list[str] | None = None,
         ebgp_multihop_ttl: int = 0,
     ) -> None:
-        addr = str(ipaddress.ip_address(neighbor_address.strip()))
-        fams = families or ["ipv4-unicast", "ipv6-unicast", "ipv4-flowspec", "ipv6-flowspec"]
-        args = ["neighbor", "add", addr, "as", str(int(peer_asn)), "family", ",".join(fams)]
-        if local_asn:
-            args.extend(["local-as", str(int(local_asn))])
-        if ebgp_multihop_ttl and ebgp_multihop_ttl > 0:
-            args.extend(["ebgp-multihop-ttl", str(int(ebgp_multihop_ttl))])
+        addr, asn, local, fams, ttl = _neighbor_parameters(
+            neighbor_address, peer_asn, local_asn, families, ebgp_multihop_ttl
+        )
+        args = ["neighbor", "add", addr, "as", str(asn), "family", ",".join(fams)]
+        if local:
+            args.extend(["local-as", str(local)])
+        if ttl:
+            args.extend(["ebgp-multihop-ttl", str(ttl)])
         self._run(args)
 
     def delete_neighbor(self, neighbor_address: str) -> None:
-        addr = str(ipaddress.ip_address(neighbor_address.strip()))
+        addr = str(_address(neighbor_address, "neighbor_address"))
         self._run(["neighbor", "del", addr])
 
     def sync_peer_export_policy(self, peers: list[dict[str, Any]]) -> None:
@@ -510,13 +601,12 @@ class GoBGPClient:
 
             stmt_names: list[str] = []
             for p in peers:
-                pid = int(p.get("id", 0))
-                addr = str(p.get("neighbor_address", "")).strip()
-                if pid <= 0 or not addr or not p.get("enabled", True):
+                if not p.get("enabled", True):
                     continue
                 try:
-                    addr = str(ipaddress.ip_address(addr))
-                except ValueError:
+                    pid = _parse_int(p.get("id"), "peer ID", 1, 65535)
+                    addr = str(_address(p.get("neighbor_address"), "neighbor_address"))
+                except ValidationError:
                     continue
                 ns = f"fastacl_ns_{pid}"
                 cs = f"fastacl_cs_{pid}"
@@ -584,17 +674,9 @@ class GoBGPClient:
         community: str = "65001:666",
         target_peer_ids: list[int] | None = None,
     ) -> dict[str, Any]:
-        net = ipaddress.ip_network(prefix.strip(), strict=False)
-        cidr = f"{net.network_address}/{net.prefixlen}"
-        afi = "ipv6" if net.version == 6 else "ipv4"
-        nh = nexthop.strip()
-        if net.version == 6 and ":" not in nh:
-            nh = "::1"
+        cidr, afi, nh, community, all_comms, ids = _unicast_parameters(prefix, nexthop, community, target_peer_ids)
         args = ["global", "rib", "-a", afi, "add", cidr, "nexthop", nh]
-        all_comms: list[str] = []
-        if community and community.strip():
-            all_comms.extend([c.strip() for c in community.split(",") if c.strip()])
-        all_comms.extend(_scope_communities_for_peers(target_peer_ids))
+        all_comms.extend(_scope_communities_for_peers(ids))
         if all_comms:
             args.extend(["community", ",".join(all_comms)])
         self._run(args)
@@ -603,14 +685,13 @@ class GoBGPClient:
             "afi": afi,
             "prefix": cidr,
             "nexthop": nh,
-            "community": community.strip(),
-            "target_peer_ids": sorted({int(i) for i in (target_peer_ids or []) if int(i) > 0}),
+            "community": community,
+            "target_peer_ids": ids,
         }
 
     def withdraw_prefix(self, prefix: str) -> dict[str, Any]:
-        net = ipaddress.ip_network(prefix.strip(), strict=False)
-        cidr = f"{net.network_address}/{net.prefixlen}"
-        afi = "ipv6" if net.version == 6 else "ipv4"
+        addr, plen, version = _normalize_prefix(prefix, "prefix")
+        cidr, afi = f"{addr}/{plen}", f"ipv{version}"
         self._run(["global", "rib", "-a", afi, "del", cidr])
         return {"action": "withdraw", "afi": afi, "prefix": cidr}
 
@@ -647,7 +728,7 @@ class GoBGPClient:
         self, spec: dict[str, Any], *, target_peer_ids: list[int] | None = None
     ) -> dict[str, Any]:
         afi, tokens = build_gobgp_flowspec_args(spec)
-        t_ids = target_peer_ids if target_peer_ids is not None else spec.get("target_peer_ids")
+        t_ids = normalize_peer_ids(target_peer_ids if target_peer_ids is not None else spec.get("target_peer_ids"))
         scope_comms = _scope_communities_for_peers(t_ids)
         extra: list[str] = []
         if scope_comms:
@@ -656,7 +737,7 @@ class GoBGPClient:
         return {
             "action": "announce",
             "afi": afi,
-            "target_peer_ids": sorted({int(i) for i in (t_ids or []) if int(i) > 0}),
+            "target_peer_ids": t_ids,
             "command": f"gobgp global rib -a {afi} add {' '.join(tokens + extra)}",
         }
 
@@ -733,19 +814,21 @@ class MockGoBGPClient(GoBGPClient):
         families: list[str] | None = None,
         ebgp_multihop_ttl: int = 0,
     ) -> None:
-        addr = str(ipaddress.ip_address(neighbor_address.strip()))
+        addr, asn, local, fams, _ = _neighbor_parameters(
+            neighbor_address, peer_asn, local_asn, families, ebgp_multihop_ttl
+        )
         with self._lock:
             self._neighbors[addr] = {
                 "neighbor_address": addr,
-                "peer_asn": int(peer_asn),
-                "local_asn": int(local_asn or self.local_asn),
+                "peer_asn": asn,
+                "local_asn": local or self.local_asn,
                 "session_state": "ESTABLISHED",
-                "families": families or ["ipv4-unicast", "ipv6-unicast", "ipv4-flowspec", "ipv6-flowspec"],
+                "families": fams,
                 "description": "",
             }
 
     def delete_neighbor(self, neighbor_address: str) -> None:
-        addr = str(ipaddress.ip_address(neighbor_address.strip()))
+        addr = str(_address(neighbor_address, "neighbor_address"))
         with self._lock:
             self._neighbors.pop(addr, None)
 
@@ -764,16 +847,13 @@ class MockGoBGPClient(GoBGPClient):
         community: str = "65001:666",
         target_peer_ids: list[int] | None = None,
     ) -> dict[str, Any]:
-        net = ipaddress.ip_network(prefix.strip(), strict=False)
-        cidr = f"{net.network_address}/{net.prefixlen}"
-        afi = "ipv6" if net.version == 6 else "ipv4"
-        t_ids = sorted({int(i) for i in (target_peer_ids or []) if int(i) > 0})
+        cidr, afi, nh, community, communities, t_ids = _unicast_parameters(prefix, nexthop, community, target_peer_ids)
         with self._lock:
             self._unicast[cidr] = {
                 "afi": afi,
                 "prefix": cidr,
-                "nexthop": nexthop.strip(),
-                "communities": [community.strip()] if community.strip() else [],
+                "nexthop": nh,
+                "communities": communities,
                 "target_peer_ids": t_ids,
                 "best": True,
             }
@@ -781,15 +861,14 @@ class MockGoBGPClient(GoBGPClient):
             "action": "announce",
             "afi": afi,
             "prefix": cidr,
-            "nexthop": nexthop.strip(),
-            "community": community.strip(),
+            "nexthop": nh,
+            "community": community,
             "target_peer_ids": t_ids,
         }
 
     def withdraw_prefix(self, prefix: str) -> dict[str, Any]:
-        net = ipaddress.ip_network(prefix.strip(), strict=False)
-        cidr = f"{net.network_address}/{net.prefixlen}"
-        afi = "ipv6" if net.version == 6 else "ipv4"
+        addr, plen, version = _normalize_prefix(prefix, "prefix")
+        cidr, afi = f"{addr}/{plen}", f"ipv{version}"
         with self._lock:
             self._unicast.pop(cidr, None)
         return {"action": "withdraw", "afi": afi, "prefix": cidr}
@@ -801,53 +880,8 @@ class MockGoBGPClient(GoBGPClient):
     def announce_flowspec(
         self, spec: dict[str, Any], *, target_peer_ids: list[int] | None = None
     ) -> dict[str, Any]:
-        afi, tokens = build_gobgp_flowspec_args(spec)
-        t_ids = sorted(
-            {
-                int(i)
-                for i in (target_peer_ids if target_peer_ids is not None else (spec.get("target_peer_ids") or []))
-                if int(i) > 0
-            }
-        )
-        m_in = spec.get("match", spec)
-        m: dict[str, Any] = {}
-        if m_in.get("destination") or m_in.get("dst"):
-            m["dst"] = m_in.get("destination") or m_in.get("dst")
-        if m_in.get("source") or m_in.get("src"):
-            m["src"] = m_in.get("source") or m_in.get("src")
-        if m_in.get("protocol") is not None or m_in.get("proto") is not None:
-            m["proto"] = m_in.get("protocol", m_in.get("proto"))
-        if m_in.get("destination-port") is not None or m_in.get("dst_port") is not None:
-            m["dst_port"] = m_in.get("destination-port", m_in.get("dst_port"))
-        if m_in.get("source-port") is not None or m_in.get("src_port") is not None:
-            m["src_port"] = m_in.get("source-port", m_in.get("src_port"))
-        if m_in.get("port") is not None or m_in.get("either_port") is not None:
-            m["either_port"] = m_in.get("port", m_in.get("either_port"))
-        if m_in.get("packet-length") is not None or m_in.get("pkt_len") is not None:
-            m["pkt_len"] = m_in.get("packet-length", m_in.get("pkt_len"))
-        if m_in.get("dscp") is not None:
-            m["dscp"] = m_in["dscp"]
-        if m_in.get("tcp-flags") is not None or m_in.get("tcp_flags") is not None:
-            m["tcp_flags"] = m_in.get("tcp-flags", m_in.get("tcp_flags"))
-
-        raw_act = spec.get("action", {"type": "drop"})
-        if isinstance(raw_act, dict) and "rate-limit" in raw_act:
-            rate_val = int(raw_act["rate-limit"])
-            act_dict: dict[str, Any] = (
-                {"type": "drop"} if rate_val == 0 else {"type": "police", "rate_bps": rate_val * 8}
-            )
-        elif isinstance(raw_act, dict) and raw_act.get("traffic-action") == "discard":
-            act_dict = {"type": "drop"}
-        else:
-            act_dict = raw_act if isinstance(raw_act, dict) else {"type": str(raw_act)}
-
-        rule_spec = RuleSpec.from_dict(
-            {
-                "order": int(spec.get("order", 90)),
-                "match": m,
-                "action": act_dict,
-            }
-        )
+        afi, tokens, rule_spec = _prepare_flowspec(spec)
+        t_ids = normalize_peer_ids(target_peer_ids if target_peer_ids is not None else spec.get("target_peer_ids"))
         with self._lock:
             self._flowspec = [f for f in self._flowspec if f["nlri"] != " ".join(tokens)]
             self._flowspec.append(

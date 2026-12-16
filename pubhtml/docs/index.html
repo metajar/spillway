@@ -4,11 +4,11 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Documentation — Spillway VPP DDoS Scrubber</title>
-  <meta name="description" content="Complete Spillway documentation: DDoS scrubbing fundamentals, 60-second quickstarts, FD.io VPP TupleMerge architecture, RFC 8955/8956 FlowSpec rules, active L4 scrubbing, GoBGP automation, and 100 GbE tuning.">
+  <meta name="description" content="Complete Spillway documentation: DDoS scrubbing fundamentals, 60-second quickstarts, FD.io VPP TupleMerge architecture, RFC 8955/8956 FlowSpec rules, active L4 scrubbing, GoBGP automation, tuning, and known limits.">
   <link rel="icon" type="image/svg+xml" href="../favicon.svg">
   <link rel="stylesheet" href="../assets/css/tokens.css">
-  <link rel="stylesheet" href="../assets/css/site.css">
-  <link rel="stylesheet" href="../assets/css/docs.css">
+  <link rel="stylesheet" href="../assets/css/site.css?v=1.0">
+  <link rel="stylesheet" href="../assets/css/docs.css?v=1.0">
 </head>
 <body>
   <a class="skip-link" href="#main-content">Skip to main content</a>
@@ -74,7 +74,7 @@
         <div class="docs-nav-title">Automation &amp; Reference</div>
         <ul class="docs-nav-list">
           <li><a href="gobgp-and-automation.html"><span class="nav-code">06</span> GoBGP, VIPs &amp; Fleet</a></li>
-          <li><a href="reference.html"><span class="nav-code">07</span> CLI, API &amp; 100G Tuning</a></li>
+          <li><a href="reference.html"><span class="nav-code">07</span> CLI, API &amp; Tuning</a></li>
         </ul>
       </div>
     </aside>
@@ -89,9 +89,9 @@
 
         <header class="docs-header">
           <h1>Spillway Documentation Hub</h1>
-          <p class="docs-lead">Everything you need to understand how carrier-grade DDoS scrubbing works—and how to build, deploy, tune, and operate Spillway from a laptop simulator up to 100 GbE bare metal.</p>
+          <p class="docs-lead">Everything you need to understand how DDoS scrubbing works—and how to build, deploy, tune, and operate Spillway from a laptop simulator to bare metal.</p>
           <div class="docs-meta-row">
-            <span class="stamp stamp-navy">Spillway v2.0.0</span>
+            <span class="stamp stamp-navy">Spillway 1.0</span>
             <span class="stamp stamp-blue">FD.io VPP 25.10 / 26.06</span>
             <span class="stamp stamp-ochre">GoBGP v4.12.0</span>
             <span class="stamp stamp-clean">Apache 2.0</span>
@@ -107,7 +107,7 @@
               <span class="learning-track">DOC 01</span>
               <div>
                 <h3>New to DDoS Scrubbing? Start with Scrubbing 101</h3>
-                <p>Volumetric &amp; protocol attacks, why kernel firewalls drop packets at 100G, dirty-in/clean-out topologies, BGP unicast diversion vs RTBH vs FlowSpec, and L2 vs L3 scrubbing.</p>
+                <p>Volumetric &amp; protocol attacks, why kernel firewalls drop packets under a flood, dirty-in/clean-out topologies, BGP unicast diversion vs RTBH vs FlowSpec, and L2 vs L3 scrubbing.</p>
               </div>
               <span class="learning-arrow">&rarr;</span>
             </a>
@@ -126,7 +126,7 @@
             <a class="learning-link" href="architecture.html">
               <span class="learning-track">DOC 03</span>
               <div>
-                <h3>Understand the 100 Gbps Data Plane (VPP &amp; TupleMerge)</h3>
+                <h3>Understand the Data Plane (VPP &amp; TupleMerge)</h3>
                 <p>Feature-arc placement, Tuple Space Search vs TupleMerge relaxation, compact 8B/16B bihash keys, statseg telemetry, and worker-safe binary API semantics.</p>
               </div>
               <span class="learning-arrow">&rarr;</span>
@@ -147,7 +147,7 @@
               <span class="learning-track">DOC 05</span>
               <div>
                 <h3>Active L4 Scrubbing, Tunnel Peeling &amp; Packet Lab</h3>
-                <p>Stateless SYN cookies, DNS TC=1 challenge, UDP first-packet knock, IPIP/GRE/VXLAN decapsulation, DPDK <code>rte_flow</code> offload, and Auto-Signature hex diffing.</p>
+                <p>Stateless SYN cookies, DNS TC=1 challenge, UDP first-packet knock, IPIP/GRE/VXLAN decapsulation, NIC offload eligibility and requests, and Auto-Signature hex diffing.</p>
               </div>
               <span class="learning-arrow">&rarr;</span>
             </a>
@@ -166,13 +166,21 @@
             <a class="learning-link" href="reference.html">
               <span class="learning-track">DOC 07</span>
               <div>
-                <h3>Complete CLI, Binary/REST API &amp; 100 GbE Tuning</h3>
-                <p>Every VPP CLI command, REST API route, Web UI environment variable, and the hardware-tested 32-worker ConnectX-7 1M-rule <code>startup.conf</code>.</p>
+                <h3>CLI, Binary/REST API, Tuning &amp; Known Limits</h3>
+                <p>VPP CLI commands, REST API routes, Web UI environment variables, an example <code>startup.conf</code> for a large host, and the known limits of 1.0.</p>
               </div>
               <span class="learning-arrow">&rarr;</span>
             </a>
           </li>
         </ol>
+
+        <div class="callout callout-warn">
+          <div class="callout-head">
+            <span class="stamp stamp-ochre">BEFORE PRODUCTION</span>
+            <span>Read the known limits of 1.0</span>
+          </div>
+          <p>Spillway 1.0 has not been tested on physical NICs, and some rule sets, rate limits and large feeds behave in ways you should plan for. See <a href="reference.html#known-limits">Known limits of 1.0</a>. If you already run Spillway, read the <a href="quickstart.html#upgrade">upgrade notes</a> too.</p>
+        </div>
 
         <h2 id="system-overview">What Spillway includes out of the box</h2>
         <p>Spillway is composed of three tightly integrated components that can run together in one container or be split across bare-metal VPP hosts and a dedicated management plane:</p>
@@ -190,7 +198,7 @@
               <tr>
                 <td><strong>Data Plane Plugin</strong><br><code>fastacl_plugin.so</code></td>
                 <td>C (FD.io VPP feature-arc node, multi-arch SIMD)</td>
-                <td>Line-rate RFC 8955/8956 + v2 offset/ipset/negation classification, TupleMerge bihash, token-bucket &amp; per-src policing, stateless SYN/DNS/UDP challenges, tunnel decap, <code>psample</code> mirror, statseg counters.</td>
+                <td>RFC 8955/8956 classification with offset, IP set and negation extensions, TupleMerge bihash, token-bucket &amp; per-src policing, stateless SYN/DNS/UDP challenges, tunnel decap, <code>psample</code> mirror, statseg counters.</td>
               </tr>
               <tr>
                 <td><strong>Control Plane &amp; Web UI</strong><br><code>python3 -m webui</code></td>
@@ -245,6 +253,6 @@
     </div>
   </footer>
 
-  <script type="module" src="../assets/js/site.js"></script>
+  <script type="module" src="../assets/js/site.js?v=1.0"></script>
 </body>
 </html>

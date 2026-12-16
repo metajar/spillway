@@ -3,12 +3,12 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>CLI, REST API &amp; 100 GbE Tuning Reference: Spillway Documentation</title>
-  <meta name="description" content="Complete Spillway reference: VPP CLI commands, REST API v2.0.0 routes, Web UI CLI flags and environment variables, and hardware-validated 100 GbE 32-worker ConnectX-7 VPP tuning.">
+  <title>CLI, REST API &amp; Tuning Reference: Spillway Documentation</title>
+  <meta name="description" content="Complete Spillway reference: VPP CLI commands, REST API routes, Web UI CLI flags and environment variables, startup.conf tuning, and the known limits of 1.0.">
   <link rel="icon" type="image/svg+xml" href="../favicon.svg">
   <link rel="stylesheet" href="../assets/css/tokens.css">
-  <link rel="stylesheet" href="../assets/css/site.css">
-  <link rel="stylesheet" href="../assets/css/docs.css">
+  <link rel="stylesheet" href="../assets/css/site.css?v=1.0">
+  <link rel="stylesheet" href="../assets/css/docs.css?v=1.0">
 </head>
 <body>
   <a class="skip-link" href="#main-content">Skip to main content</a>
@@ -44,7 +44,7 @@
   </header>
 
   <div class="docs-mobile-bar">
-    <strong style="font-family:var(--font-display); font-size:0.9rem;">07 · CLI, API &amp; 100G Tuning</strong>
+    <strong style="font-family:var(--font-display); font-size:0.9rem;">07 · CLI, API &amp; Tuning</strong>
     <button type="button" id="docs-sidebar-toggle" class="btn btn-outline-dark btn-sm" aria-expanded="false" aria-controls="docs-sidebar">Menu</button>
   </div>
 
@@ -74,7 +74,7 @@
         <div class="docs-nav-title">Automation &amp; Reference</div>
         <ul class="docs-nav-list">
           <li><a href="gobgp-and-automation.html"><span class="nav-code">06</span> GoBGP, VIPs &amp; Fleet</a></li>
-          <li><a href="reference.html" aria-current="page"><span class="nav-code">07</span> CLI, API &amp; 100G Tuning</a></li>
+          <li><a href="reference.html" aria-current="page"><span class="nav-code">07</span> CLI, API &amp; Tuning</a></li>
         </ul>
       </div>
     </aside>
@@ -86,29 +86,144 @@
           <span>/</span>
           <a href="index.html">Docs</a>
           <span>/</span>
-          <span>CLI, API &amp; 100 GbE Tuning</span>
+          <span>CLI, API &amp; Tuning</span>
         </nav>
 
         <header class="docs-header">
-          <h1>CLI, REST API &amp; 100 GbE Tuning Reference</h1>
-          <p class="docs-lead">Quick lookup for every VPP CLI command, Web UI flag, environment variable, REST API v2.0.0 endpoint, and the exact hardware parameters needed to sustain 100 Gbps at 1,000,000 rules.</p>
+          <h1>CLI, REST API &amp; Tuning Reference</h1>
+          <p class="docs-lead">Quick lookup for VPP CLI commands, Web UI flags, environment variables, REST API endpoints, tuning settings, and the known limits of 1.0.</p>
           <div class="docs-meta-row">
-            <span class="stamp stamp-navy">API v2.0.0</span>
-            <span class="stamp stamp-ochre">100 GbE Tuning</span>
+            <span class="stamp stamp-navy">Spillway 1.0</span>
+            <span class="stamp stamp-ochre">Tuning &amp; Limits</span>
             <span class="stamp stamp-blue">vppctl / REST</span>
           </div>
         </header>
 
-        <h2 id="tuning-100g">100 GbE Bare-Metal Tuning (1M Rules · 32 Workers)</h2>
-        <p>The configuration outside the <code>fastacl {}</code> stanza matters just as much as the classifier settings. Below is the exact <code>/etc/vpp/startup.conf</code> validated in the hardware lab on a 32-worker NVIDIA ConnectX-7 box carrying one million rules at 100 GbE:</p>
+        <h2 id="known-limits">Known limits of 1.0</h2>
+        <p><strong>Spillway 1.0 has not been tested on physical NICs.</strong> In containers on a shared virtual machine, VPP 25.10 dropped 10.1, 19.7 and 36.2 million packets per second with 1, 2 and 4 workers and 10,000 rules. VPP's own packet generator made the packets, so no NIC was involved.</p>
+        <p>The other figures here come from the same kind of setup: VPP 25.10 in containers on a busy shared host, one worker unless stated. Use them to compare cases, not to size a host. &ldquo;Clocks&rdquo; are CPU clocks per packet in the filter; a packet that matches a single rule cost about 130.</p>
+
+        <h3 id="limits-rules">Rules and packet cost</h3>
+        <div class="table-scroll">
+          <table class="doc-table">
+            <thead>
+              <tr>
+                <th>Limit</th>
+                <th>What you can do</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td><strong>No NIC offload.</strong><br>An offload request is only recorded. Nothing is programmed into a NIC, and all rules run in software.</td>
+                <td>Size the host for software filtering, and test it with your NIC and traffic before you rely on it.</td>
+              </tr>
+              <tr>
+                <td><strong>Many port rules for one host are checked one by one.</strong><br>100 of them cost about 1,300 to 3,000 clocks, 1,000 about 15,000 to 40,000. Packets to hosts next to it can pay this too.</td>
+                <td>Use one rule with a port range instead of many single ports. Watch <code>deepest</code> in <code>show fastacl tuples</code>.</td>
+              </tr>
+              <tr>
+                <td><strong>Many IPv6 <code>/128</code> rules in one <code>/64</code> are checked one by one.</strong><br>1,000 rules cost every packet to that <code>/64</code> about 10,000 clocks, 10,000 rules more than 170,000.</td>
+                <td>Put the hosts into an IP set and use one rule. Or set <code>tuple-merge off</code> in <code>startup.conf</code>: then each combination of prefix lengths is a lookup of its own, so 250 combinations cost about 60,000 clocks instead of 1,500.</td>
+              </tr>
+              <tr>
+                <td><strong>Payload searches are expensive.</strong><br>10 <code>substr</code> rules cost about 8,500 clocks on large packets at the default depth, and up to 187,000 at depth 2048.</td>
+                <td>Use few of them, with a small <code>depth</code> and a prefix, protocol and port, so that only suspicious packets are searched. Prefer an <code>offset</code> match if the position is known.</td>
+              </tr>
+              <tr>
+                <td><strong>A redirect rule turns into <code>drop</code> when its interface is deleted.</strong><br>It stays <code>drop</code> when the interface returns.</td>
+                <td>Delete the rule before you remove the interface, or delete and add it again afterwards.</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+
+        <h3 id="limits-rates">Rate limits and verification</h3>
+        <div class="table-scroll">
+          <table class="doc-table">
+            <thead>
+              <tr>
+                <th>Limit</th>
+                <th>What you can do</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td><strong><code>rate-pps</code> and <code>rate-bps</code> are divided by the number of workers.</strong><br>Traffic that all lands on one of 4 workers gets a quarter of the rate.</td>
+                <td>Spread traffic over all workers with RSS. For a single large flow, set the rate higher.</td>
+              </tr>
+              <tr>
+                <td><strong>Per-source limits fade out with many sources.</strong><br>Each worker tracks 65,536 sources. The limit weakens from about 10,000 active sources and has almost no effect at 260,000. The automatic policer is such a rule.</td>
+                <td>Add a total limit (<code>rate-pps</code>) to the same rule, or drop by prefix, port or payload.</td>
+              </tr>
+              <tr>
+                <td><strong>UDP knock refuses real clients in a flood from random sources.</strong><br>On one worker, 21 % of new clients got through at 100,000 packets per second and 1 % at 500,000. Verified clients are lost as well.</td>
+                <td>Limit UDP knock to the destinations that need it, and stop such floods with drop or <code>police</code> rules.</td>
+              </tr>
+              <tr>
+                <td><strong>A client is verified on one worker only.</strong><br>If its next connection lands on another worker, it must pass the SYN cookie or UDP knock again.</td>
+                <td>Let the NIC choose the queue by source address only (<code>rss { ipv4 ipv6 l3-src-only }</code>). Not tested on a physical NIC.</td>
+              </tr>
+              <tr>
+                <td><strong>A verified source passes without a challenge, also when it is spoofed.</strong><br>For IPv4 that is one address, for IPv6 the whole <code>/64</code>: once one client there is verified, packets from every address in that <code>/64</code> skip the SYN cookie, DNS and UDP knock challenges for the verified time, 300 seconds by default.</td>
+                <td>Set a shorter <code>verified-ttl</code>. If a flood comes from such a source, add a rule for that source prefix with <code>per-src-pps</code>, which also counts per <code>/64</code> for IPv6, or drop it. Do not use a rule for all sources here: packets that match a rule skip the challenges.</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+
+        <h3 id="limits-webui">Web UI, automation and feeds</h3>
+        <div class="table-scroll">
+          <table class="doc-table">
+            <thead>
+              <tr>
+                <th>Limit</th>
+                <th>What you can do</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td><strong>The Web UI is slow with about 10,000 rules.</strong><br>The overview takes 6 to 8 seconds and adding a rule 18 to 32. With 1,000 rules it is 0.6 and 2 seconds.</td>
+                <td>Keep the number of rules low: use IP sets instead of one rule per address, and import rules in batches.</td>
+              </tr>
+              <tr>
+                <td><strong>Reading the rule list stops VPP's workers.</strong><br>About 13 ms with 10,000 rules and 60 ms with 50,000. At high rates this loses packets. The Web UI reads the list in every automation cycle, also when nobody uses it.</td>
+                <td>Keep the number of rules low. A longer <code>--automation-interval</code> helps when no browser is open, but attacks are then noticed later.</td>
+              </tr>
+              <tr>
+                <td><strong>Automatic mitigation is slow with many rules.</strong><br>With 10,000 rules, one attacked VIP had its rate limit about 18 seconds after the evaluation began, which itself runs every 10 seconds. With 50 attacked at once it took about 590 seconds until all had one.</td>
+                <td>Keep the number of rules low, and give important addresses a permanent rate limit.</td>
+              </tr>
+              <tr>
+                <td><strong>The first sync of a large feed blocks the Web UI.</strong><br>It takes about 1 minute for 100,000 entries and 5 for 500,000. Automatic mitigation waits too.</td>
+                <td>Load large feeds in a quiet period. Later syncs write only the changes.</td>
+              </tr>
+              <tr>
+                <td><strong>Timed rules can live longer after a restore or a VPP restart.</strong><br>They gain the time the IP sets take to load, about 20 to 25 seconds for 15,000 entries.</td>
+                <td>Delete a rule by hand if it must end at an exact time.</td>
+              </tr>
+              <tr>
+                <td><strong>An open Apply/Keep choice can end by itself, and saved IP set entries can then be lost.</strong><br>Only without <code>--auto-restore</code>, and rare. A start compares IP sets only by their number of entries. It happens if, <a href="gobgp-and-automation.html#unapplied">while the choice is open</a>, you make a set again in the Web UI with another number of entries, and VPP then reaches the saved number in a way the Web UI did not record: through <code>vppctl</code>, a startup script, or a crash of the Web UI during Apply. The next start of the Web UI ends the choice, and the next saved change stores the Web UI's shorter list. VPP filters with all entries until its next restart or the next Apply.</td>
+                <td>Run with <code>--auto-restore</code>; the Compose file sets it. Otherwise do not write IP sets with <code>vppctl</code> while a choice is open, and make a <a href="https://github.com/metajar/spillway/blob/main/webui/README.md#backup-and-restore" target="_blank" rel="noopener">backup</a> before you choose. If the Web UI died during Apply, start it once with <code>--auto-restore</code> before you change anything.</td>
+              </tr>
+              <tr>
+                <td><strong>Manual BGP announcements are lost when <code>gobgpd</code> restarts.</strong><br>Managed mode does not restart a crashed <code>gobgpd</code> either. Diversions of open incidents are announced again.</td>
+                <td>Check <code>GET /api/bgp/status</code> after a restart and announce them again.</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+
+        <h2 id="tuning-100g">Bare-Metal Tuning (Example for 32 Workers)</h2>
+        <p>The configuration outside the <code>fastacl {}</code> stanza matters just as much as the classifier settings. The values below come from the documentation of <a href="https://github.com/FastNetMon/FastACL-Community" target="_blank" rel="noopener">FastACL — Community Edition</a>, which reports them for a 32-worker ConnectX-7 host with one million rules at 100 GbE. Spillway is derived from FastACL but <strong>has not tested them on physical NICs</strong>: take them as a starting point. Add them to the packaged <code>/etc/vpp/startup.conf</code> and keep its <code>unix</code>, <code>api-segment</code> and <code>socksvr</code> stanzas: they provide <code>vppctl</code> and the API socket the Web UI connects to.</p>
+        <p><strong>Never leave out the <code>dpdk</code> stanza.</strong> VPP with the DPDK plugin and no <code>dpdk</code> stanza takes every network interface of the host that is down. Name each NIC with a <code>dev</code> entry, as below, or use <code>dpdk { no-pci }</code> to leave all NICs alone. Use only one of the two: with <code>no-pci</code> the <code>dev</code> entries have no effect.</p>
 
         <div class="code-frame">
           <div class="code-frame-head">
-            <span>/etc/vpp/startup.conf: Production 100 GbE Profile</span>
+            <span>Add to /etc/vpp/startup.conf: Example for a Large Host</span>
             <button type="button" class="copy-btn" data-copy="#ref-startup">Copy</button>
           </div>
           <pre id="ref-startup">plugins {
-  path /opt/spillway/lib/vpp_plugins
+  add-path /opt/spillway/lib/vpp_plugins
   plugin fastacl_plugin.so { enable }
 }
 
@@ -133,14 +248,38 @@ dpdk {
 }</pre>
         </div>
 
-        <h3>Critical Hardware Sizing Rules</h3>
+        <h3>Sizing Rules</h3>
         <ul>
-          <li><strong><code>num-rx-desc 4096</code> (not 8192):</strong> Oversized RX rings evict the TupleMerge hash tables from last-level cache, turning per-rule counter writes into cache misses. <code>4096</code> measures an order of magnitude less ingress loss than <code>8192</code> at one million rules.</li>
-          <li><strong><code>statseg size</code>:</strong> Must cover per-rule counters: <code>rules &times; (workers + 1) &times; 16</code> bytes.</li>
-          <li><strong><code>main-heap-size</code> + 2M pages:</strong> Every tuple's bihash allocates from VPP's main heap (<code>BIHASH_USE_HEAP</code>; legacy <code>tss-bihash-memory-mb</code> is ignored). Use 2 MB heap pages to prevent 4 KB TLB thrashing.</li>
+          <li><strong><code>num-rx-desc 4096</code> (not 8192):</strong> Oversized RX rings evict the TupleMerge hash tables from last-level cache, turning per-rule counter writes into cache misses. FastACL reports an order of magnitude less ingress loss with <code>4096</code> than with <code>8192</code> at one million rules.</li>
+          <li><strong><code>statseg size</code>:</strong> Must cover per-rule counters: <code>rules &times; (workers + 1) &times; 16</code> bytes, times 2.5 because the counters are copied as they grow.</li>
+          <li><strong><code>main-heap-size</code> + 2M pages:</strong> Must cover the rules and IP sets; the default <code>max-rules</code> needs about 2 GB without workers and 7 GB with 31. Use 2 MB heap pages to prevent 4 KB TLB thrashing.</li>
+          <li><strong>Host memory:</strong> The tuple hash tables live outside the main heap, so allow for <code>main-heap-size</code> plus <code>tuple-memory</code>. Leave <code>vm.overcommit_memory</code> at <code>0</code> or <code>1</code>, and set <code>/sys/kernel/mm/<wbr>transparent_hugepage/<wbr>enabled</code> to <code>madvise</code> or <code>always</code> so the tables get 2 MB pages too.</li>
           <li><strong><code>rss { ipv4 ipv6 }</code>:</strong> Mandatory for dual-stack scrubbers. Omitting <code>ipv6</code> causes the NIC to hash all IPv6 traffic onto a single queue and single worker core.</li>
+          <li><strong>No <code>api-trace { on }</code>:</strong> Disable it in production (the stock <code>startup.conf</code> enables it). VPP keeps a copy of every binary API message in the main heap, and rule batches eventually exhaust it.</li>
           <li><strong>Linux kernel hygiene:</strong> Pin workers to isolated cores (<code>isolcpus</code>, <code>nohz_full</code>, <code>rcu_nocbs</code>), match RX queues 1:1 with worker cores, and limit deep CPU C-states (<code>intel_idle.max_cstate=0</code> / <code>processor.max_cstate=1</code>).</li>
         </ul>
+
+        <h3 id="classifier-limits">Classifier Limits (<code>fastacl {}</code> stanza)</h3>
+        <div class="table-scroll">
+          <table class="doc-table">
+            <thead>
+              <tr>
+                <th>Setting</th>
+                <th>Default</th>
+                <th>Limits</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr><td><code>max-rules</code></td><td><code>1048576</code></td><td>Installed rules.</td></tr>
+              <tr><td><code>max-tuples</code></td><td><code>256</code></td><td>Tuples; with TupleMerge one can hold several mask shapes.</td></tr>
+              <tr><td><code>max-ipset-entries</code></td><td><code>1048576</code></td><td>Entries in all IP sets together. There can be 256 sets.</td></tr>
+              <tr><td><code>tuple-memory</code></td><td>the main-heap budget</td><td>Memory for all tuple hash tables, e.g. <code>2G</code>.</td></tr>
+              <tr><td><code>tss-bihash-buckets</code></td><td><code>65536</code></td><td>Hash buckets per tuple. Values below <code>1024</code> are raised to it; VPP does not start with more than <code>1048576</code>.</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <p>The first four do not accept <code>0</code>. Rules and IP sets also share a main-heap budget, measured once at startup: the heap size less what VPP already uses, 32 MB for growth, and a reserve of 32 MB or one eighth of the heap, whichever is larger. The old <code>tss-bihash-memory-mb</code> setting is accepted but has no effect.</p>
+        <p>A rule or IP set entry that does not fit is refused with <code>TABLE_TOO_BIG</code> (<code>-99</code>), and everything already installed keeps matching. The REST API answers <code>502</code>. Check <code>show fastacl memory</code> and <code>show fastacl tuples</code>, then raise the limit or heap in <code>startup.conf</code> and restart VPP, or delete all rules of a tuple (with TupleMerge a tuple can hold several mask shapes). Deleting single rules frees only part of their memory: a tuple stays charged for the most rules it has held.</p>
 
         <h2 id="vpp-cli">VPP CLI Command Reference</h2>
         <div class="table-scroll">
@@ -149,25 +288,34 @@ dpdk {
               <tr>
                 <th>Command</th>
                 <th>Purpose</th>
-                <th>Worker Safe?</th>
+                <th>Type</th>
               </tr>
             </thead>
             <tbody>
-              <tr><td><code>set interface fastacl &lt;if&gt; [enable|disable]</code></td><td>Arm/disarm Spillway on L3 and L2 feature arcs for an interface.</td><td>Use API in prod</td></tr>
-              <tr><td><code>fastacl rule add order &lt;N&gt; ... action &lt;act&gt;</code></td><td>Add a FlowSpec / v2 rule (debug/lab convenience).</td><td>Use API in prod</td></tr>
-              <tr><td><code>fastacl rule del &lt;idx|all&gt;</code></td><td>Delete one rule by index or flush all rules.</td><td>Use API in prod</td></tr>
-              <tr><td><code>fastacl ipset &lt;create|del|add|clear&gt; ...</code></td><td>Manage named IPv4/IPv6 prefix sets.</td><td>Use API in prod</td></tr>
-              <tr><td><code>fastacl scrub ...</code></td><td>Configure SYN cookies, DNS TC=1, UDP knock, tunnel decap.</td><td>Use API in prod</td></tr>
-              <tr><td><code>fastacl per-rule-stats [enable|disable]</code></td><td>Toggle exact per-rule counter writes (aggregate always stays exact).</td><td>Read/Toggle</td></tr>
-              <tr><td><code>fastacl psample [enable|disable]</code></td><td>Enable or disable Linux kernel <code>psample</code> netlink delivery.</td><td>Read/Toggle</td></tr>
-              <tr><td><code>show fastacl rules</code></td><td>List active rules sorted by exact precedence with counters.</td><td><strong>Yes (RO)</strong></td></tr>
-              <tr><td><code>show fastacl tuples</code></td><td>Inspect active mask shapes, key widths, chains, and deepest walk.</td><td><strong>Yes (RO)</strong></td></tr>
-              <tr><td><code>show fastacl aggregate-counters</code></td><td>Report total processed/dropped packets, bytes, pps, L3/L1 bps, scrub hits.</td><td><strong>Yes (RO)</strong></td></tr>
-              <tr><td><code>show fastacl interface</code> / <code>ipsets</code> / <code>sampling</code></td><td>Inspect armed interfaces, IP sets, and psample status.</td><td><strong>Yes (RO)</strong></td></tr>
-              <tr><td><code>clear fastacl counters</code></td><td>Reset aggregate and per-rule counters to zero.</td><td>Safe</td></tr>
+              <tr><td><code>set interface fastacl &lt;if&gt; [enable|disable] [scrub {on|off}]</code></td><td>Arm/disarm Spillway on L3 and L2 feature arcs for an interface. While the Web UI has the interface switched on, it undoes <code>disable</code> within about 2 seconds: <a href="gobgp-and-automation.html#recovery">switch it off in the Web UI</a> instead.</td><td>Change</td></tr>
+              <tr><td><code>fastacl rule add order &lt;N&gt; ... action &lt;act&gt;</code></td><td>Add a rule.</td><td>Change</td></tr>
+              <tr><td><code>fastacl rule del &lt;idx|all&gt;</code></td><td>Delete one rule by index or flush all rules.</td><td>Change</td></tr>
+              <tr><td><code>fastacl ipset {create &lt;name&gt; [ip6] | del &lt;name&gt; | entry {add|del} &lt;name&gt; &lt;ip&gt;/&lt;len&gt;}</code></td><td>Manage named IPv4/IPv6 prefix sets.</td><td>Change</td></tr>
+              <tr><td><code>fastacl scrub ...</code></td><td>Configure SYN cookies, DNS TC=1, UDP knock, tunnel decap.</td><td>Change</td></tr>
+              <tr><td><code>fastacl per-rule-stats [enable|disable]</code></td><td>Toggle exact per-rule counter writes (aggregate always stays exact).</td><td>Show or change</td></tr>
+              <tr><td><code>fastacl psample [enable|disable]</code></td><td>Enable or disable Linux kernel <code>psample</code> netlink delivery; without an argument, enables it.</td><td>Change</td></tr>
+              <tr><td><code>show fastacl rules [start &lt;n&gt;] [count &lt;n&gt;]</code></td><td>List active rules sorted by exact precedence with counters, at most 10,000 at a time.</td><td>Read-only</td></tr>
+              <tr><td><code>show fastacl tuples</code></td><td>Inspect active mask shapes, key widths, chains, and deepest walk.</td><td>Read-only</td></tr>
+              <tr><td><code>show fastacl memory</code></td><td>Show the main-heap budget, the tuple memory limit, and what is used of both.</td><td>Read-only</td></tr>
+              <tr><td><code>show fastacl aggregate-counters</code></td><td>Report total processed/dropped packets, bytes, pps, and L3/L1 bps.</td><td>Read-only</td></tr>
+              <tr><td><code>show fastacl interface</code> / <code>ipsets</code> / <code>sampling</code></td><td>Inspect armed interfaces, IP sets, and psample status.</td><td>Read-only</td></tr>
+              <tr><td><code>clear fastacl counters</code></td><td>Reset aggregate and per-rule counters to zero.</td><td>Change</td></tr>
             </tbody>
           </table>
         </div>
+
+        <p>All commands run under VPP's worker barrier, so they are safe with worker threads running. The parser of the commands that change something is strict: numbers that overflow, IPv4 and IPv6 prefixes in one rule, and unknown or trailing text are errors, and the command changes nothing. An IP set cannot be deleted while a rule or a <a href="active-scrubbing.html#scrub-destination-sets">scrub destination scope</a> refers to it.</p>
+
+        <h3 id="binary-api">Binary API: listing and adding many rules</h3>
+        <ul>
+          <li><strong><code>fastacl_rule_get</code>:</strong> Lists rules in portions. Send cursor <code>0</code>, then the cursor from each reply for as long as <code>retval</code> is <code>-165</code> (<code>EAGAIN</code>). Use it for large tables: <code>fastacl_rule_dump</code> queues every reply in the main heap and ends early, with only a log warning, when the heap runs short.</li>
+          <li><strong><code>fastacl_rule_add_batch</code>:</strong> An invalid rule refuses the whole batch. Duplicates are skipped with <code>retval</code> 0, so compare <code>n_added</code> with the number sent. If some rules do not fit, <code>retval</code> is <code>-99</code> (<code>TABLE_TOO_BIG</code>) and the rest are still installed. The Web UI and REST API undo such a batch instead.</li>
+        </ul>
 
         <h2 id="webui-config">Web UI CLI Flags &amp; Environment Variables</h2>
         <div class="table-scroll">
@@ -181,13 +329,14 @@ dpdk {
               </tr>
             </thead>
             <tbody>
-              <tr><td><code>--host</code> / <code>--port</code></td><td><code>FASTACL_UI_HOST</code> / <code>PORT</code></td><td><code>0.0.0.0:8080</code></td><td>Listen address (<code>::</code> for dual-stack) and HTTP port.</td></tr>
+              <tr><td><code>--host</code> / <code>--port</code></td><td><code>FASTACL_UI_HOST</code> / <code>PORT</code></td><td><code>0.0.0.0:8080</code></td><td>Listen address (<code>::</code> for dual-stack) and HTTP port. The default is reachable from the network over plain HTTP: use <code>127.0.0.1</code> with a TLS proxy in front.</td></tr>
               <tr><td><code>--backend</code></td><td><code>FASTACL_UI_BACKEND</code></td><td><code>vpp</code></td><td><code>vpp</code> (live <code>vpp_papi</code>) or <code>mock</code> (in-memory simulator).</td></tr>
-              <tr><td><code>--demo</code></td><td>, </td><td><code>false</code></td><td>Seed realistic rules, VIP, GoBGP peers, feed, and live simulated traffic.</td></tr>
+              <tr><td><code>--demo</code></td><td>&mdash;</td><td><code>false</code></td><td>Seed realistic rules, VIP, GoBGP peers, feed, and live simulated traffic.</td></tr>
               <tr><td><code>--api-socket</code></td><td><code>FASTACL_VPP_API_SOCKET</code></td><td><code>/run/vpp/api.sock</code></td><td>VPP binary API Unix domain socket.</td></tr>
               <tr><td><code>--api-json</code></td><td><code>FASTACL_API_JSON</code></td><td>auto-discovered</td><td>Explicit path to compiled <code>fastacl.api.json</code>.</td></tr>
-              <tr><td><code>--user</code> / <code>--password-hash</code></td><td><code>FASTACL_UI_USER</code> / <code>PASS_HASH</code></td><td><code>admin</code></td><td>Admin login username and <code>scrypt$</code> hash (generate via <code>--hash-password</code>).</td></tr>
-              <tr><td><code>--secret</code> / <code>--secure-cookies</code></td><td><code>FASTACL_UI_SECRET</code> / <code>SECURE_COOKIES</code></td><td>random / <code>false</code></td><td>HMAC cookie signing secret and HTTPS <code>Secure</code> cookie attribute.</td></tr>
+              <tr><td><code>--user</code></td><td><code>FASTACL_UI_USER</code></td><td><code>admin</code></td><td>Admin login username.</td></tr>
+              <tr><td><code>--password</code> / <code>--password-hash</code></td><td><code>FASTACL_UI_PASS</code> / <code>PASS_HASH</code></td><td>random, printed at startup</td><td>Password for creating the admin user, as plaintext or as a <code>scrypt</code> hash from <code>--hash-password</code> (<code>pbkdf2_sha256</code> hashes work too). It does not change an existing user. The <a href="quickstart.html#docker-compose">container</a> requires one of them.</td></tr>
+              <tr><td><code>--secret</code> / <code>--secure-cookies</code></td><td><code>FASTACL_UI_SECRET</code> / <code>SECURE_COOKIES</code></td><td>random / <code>false</code></td><td>Cookie signing secret; <code>Secure</code> cookie attribute and <code>https</code> origin check, required behind a TLS proxy.</td></tr>
               <tr><td><code>--db-path</code> / <code>--auto-restore</code></td><td><code>FASTACL_UI_DB</code> / <code>AUTO_RESTORE</code></td><td>in-memory / <code>false</code></td><td>SQLite state file for rules, snapshots, RBAC, audit, and boot auto-restore.</td></tr>
               <tr><td><code>--gobgp-mode</code></td><td><code>FASTACL_GOBGP_MODE</code></td><td><code>auto</code></td><td><code>managed</code>, <code>live</code>, <code>mock</code>, or <code>auto</code>.</td></tr>
               <tr><td><code>--gobgp-host</code> / <code>--gobgp-port</code></td><td><code>FASTACL_GOBGP_HOST</code> / <code>PORT</code></td><td><code>127.0.0.1:50051</code></td><td>GoBGP gRPC endpoint.</td></tr>
@@ -196,8 +345,8 @@ dpdk {
           </table>
         </div>
 
-        <h2 id="rest-api">REST API v2.0.0 Endpoints</h2>
-        <p>All <code>/api/*</code> endpoints (except <code>/api/health</code> and <code>/api/auth/login</code>) accept signed session cookies, <code>Authorization: Bearer &lt;token&gt;</code>, or HTTP Basic Auth:</p>
+        <h2 id="rest-api">REST API Endpoints</h2>
+        <p>All <code>/api/*</code> endpoints (except <code>/api/health</code> and <code>/api/auth/login</code>) accept session cookies, <code>Authorization: Bearer &lt;token&gt;</code>, or HTTP Basic Auth:</p>
 
         <div class="table-scroll">
           <table class="doc-table">
@@ -214,7 +363,7 @@ dpdk {
               </tr>
               <tr>
                 <td><strong>Datapath &amp; Scrubbing</strong></td>
-                <td><code>GET /api/overview</code>, <code>GET /api/datapath</code>, <code>GET /api/interfaces</code>, <code>PUT /api/interfaces/:id</code>, <code>GET/PUT /api/scrub</code>, <code>GET /api/counters</code>, <code>POST /api/counters/clear</code></td>
+                <td><code>GET /api/overview</code>, <code>GET /api/datapath</code>, <code>GET /api/interfaces</code>, <code>POST /api/interfaces/:id</code>, <code>GET/PUT /api/scrub</code>, <code>GET /api/counters</code>, <code>POST /api/counters/clear</code></td>
               </tr>
               <tr>
                 <td><strong>IP Sets &amp; Feeds</strong></td>
@@ -225,16 +374,64 @@ dpdk {
                 <td><code>GET/POST /api/vips</code>, <code>POST /api/anomaly/evaluate</code>, <code>GET /api/incidents</code>, <code>POST /api/incidents/:id/resolve</code>, <code>GET /api/bgp/status</code>, <code>GET/POST /api/bgp/peers</code>, <code>POST /api/bgp/divert</code>, <code>POST /api/bgp/flowspec/announce|withdraw|sync|ingest</code></td>
               </tr>
               <tr>
-                <td><strong>Lab &amp; Offload</strong></td>
+                <td><strong>Lab &amp; Offload Requests</strong></td>
                 <td><code>POST /api/playground/test</code>, <code>POST /api/signatures/analyze</code>, <code>GET /api/offload</code>, <code>POST /api/offload/:id/promote|demote</code></td>
               </tr>
               <tr>
                 <td><strong>Engine, Fleet &amp; Admin</strong></td>
-                <td><code>GET /api/engine</code>, <code>PUT /api/engine/rule-stats</code>, <code>PUT /api/engine/psample</code>, <code>GET /api/tuples</code>, <code>GET/POST /api/snapshots</code>, <code>POST /api/snapshots/:id/restore</code>, <code>GET/POST /api/cluster/nodes</code>, <code>POST /api/cluster/sync</code>, <code>GET/POST /api/users</code>, <code>GET/POST /api/tokens</code>, <code>GET /api/audit</code>, <code>GET /metrics</code></td>
+                <td><code>GET /api/engine</code>, <code>POST /api/engine/rule-stats</code>, <code>POST /api/engine/psample</code>, <code>GET /api/tuples</code>, <code>GET/POST /api/snapshots</code>, <code>POST /api/snapshots/:id/restore</code>, <code>GET/POST /api/cluster/nodes</code>, <code>POST /api/cluster/sync</code>, <code>GET/POST /api/users</code>, <code>GET/POST /api/tokens</code>, <code>GET /api/audit</code>, <code>GET /metrics</code></td>
+              </tr>
+              <tr>
+                <td><strong>Persistence &amp; Recovery</strong></td>
+                <td><code>POST /api/persistence/save</code>, <code>POST /api/persistence/restore</code>, <code>GET /api/recovery</code>, <code>POST /api/recovery/quarantine/retry</code>, <code>DELETE /api/recovery/quarantine/:id</code>, <code>DELETE /api/recovery/interfaces/:name</code>, <code>GET/DELETE /api/recovery/unreadable</code></td>
               </tr>
             </tbody>
           </table>
         </div>
+
+        <h3 id="api-errors">Validation and error codes</h3>
+        <ul>
+          <li><strong><code>400</code>:</strong> Invalid input, such as unknown rule fields, strings in place of booleans, values out of range, IPv4 and IPv6 prefixes in one rule, or negation of a field the rule does not match on. One invalid entry refuses a whole CLI, CIDR, JSON or FlowSpec import. CLI and CIDR imports take at most 1 MiB and 4,096 rules or prefixes.</li>
+          <li><strong><code>409</code>:</strong> The rule already exists, or cluster sync is blocked by <a href="gobgp-and-automation.html#recovery">quarantined rules</a>.</li>
+          <li><strong><code>502</code>:</strong> VPP, GoBGP or a feed refused the operation. If VPP cannot take every rule of a batch, no rule is changed. <code>VPP rule table is full</code>, for a batch or a single rule, means a <a href="#classifier-limits">limit</a> was reached: raise <code>max-rules</code>, <code>max-tuples</code>, <code>tuple-memory</code>, <code>main-heap-size</code> or the <code>statseg</code> size. When the response says only <code>Upstream operation failed</code>, the reason is in the Web UI's server log (stderr).</li>
+          <li><strong><code>503</code>:</strong> VPP is unavailable and the Web UI is reconnecting, or too many password checks are running. Try again later.</li>
+        </ul>
+
+        <h3 id="single-writer">Other programs that change rules</h3>
+        <p>The Web UI expects to be the only program changing fastacl rules and IP sets while one of its requests runs. VPP does not enforce this.</p>
+        <ul>
+          <li><strong>Failed changes:</strong> A failed add, update, reorder or batch puts the rules back as they were when the request started: rules another program added since then are removed, and rules it deleted come back. Failed IP set changes and restores do this for rules, scrubbing settings and the list of IP sets.</li>
+          <li><strong>Restores:</strong> A restore, a cluster sync received from another node, or startup with <code>--auto-restore</code> replaces the live rules even when it succeeds, so it removes rules that are not in the restored state, however old they are. Recovery after a lost VPP connection does the same with the saved state.</li>
+          <li><strong>IP set entries:</strong> VPP reports only how many entries an IP set has, so the Web UI does not know which entries another program changed. A later failed change to that set, a feed sync into it, a restore or a recovery can undo those changes, whenever they were made.</li>
+        </ul>
+        <p>Change IP set entries only through the Web UI or its API. For rules, do the same, or pause Web UI changes, including API scripts and the background scheduler, while you use <code>vppctl</code>.</p>
+
+        <h2 id="sessions-limits">Sessions &amp; Request Limits</h2>
+        <ul>
+          <li><strong>Sessions</strong> last up to 12 hours and are kept in memory. Logout revokes the session, and a Web UI restart ends all of them, even with a fixed <code>--secret</code>. Role changes apply to the next request; a password change or user deletion ends that user's sessions.</li>
+          <li><strong>Writes with a session cookie</strong> need an <code>Origin</code> or <code>Referer</code> header that matches the Web UI's address, or they get <code>403</code>. Use an API token or Basic Auth in scripts; they are exempt.</li>
+        </ul>
+
+        <div class="table-scroll">
+          <table class="doc-table">
+            <thead>
+              <tr>
+                <th>Limit</th>
+                <th>Value</th>
+                <th>Over the limit</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr><td>Open connections</td><td>64 per source address, 512 in total</td><td>Closed without a response</td></tr>
+              <tr><td>Request line and headers</td><td>64 KiB, received within 10 s</td><td><code>431</code> (<code>414</code> for the request line alone), or closed when too slow</td></tr>
+              <tr><td>Request body</td><td>4 MiB, received within 10 s</td><td><code>400</code>, or <code>408</code> when too slow</td></tr>
+              <tr><td>Login request body</td><td>64 KiB</td><td><code>413</code></td></tr>
+              <tr><td>Failed logins, including Basic Auth</td><td>10 per source address and username in 60 s</td><td><code>429</code> with <code>Retry-After</code></td></tr>
+              <tr><td>Concurrent password checks</td><td>3 per source address; 48 more wait up to 10 s</td><td><code>429</code> with <code>Retry-After</code></td></tr>
+            </tbody>
+          </table>
+        </div>
+        <p>Clients behind one proxy or NAT share the per-address limits, because the Web UI does not read forwarded-address headers. Limit connections and login requests per client at the <a href="quickstart.html#tls-proxy">reverse proxy</a>.</p>
 
         <nav class="docs-pager" aria-label="Chapter pagination">
           <a class="pager-link" href="gobgp-and-automation.html">
@@ -252,10 +449,12 @@ dpdk {
     <aside class="docs-toc" aria-label="On this page">
       <div class="toc-heading">On this page</div>
       <ul class="toc-list">
-        <li><a href="#tuning-100g">100 GbE Tuning</a></li>
+        <li><a href="#known-limits">Known Limits of 1.0</a></li>
+        <li><a href="#tuning-100g">Bare-Metal Tuning</a></li>
         <li><a href="#vpp-cli">VPP CLI Reference</a></li>
         <li><a href="#webui-config">Web UI Flags &amp; Env</a></li>
-        <li><a href="#rest-api">REST API v2.0.0</a></li>
+        <li><a href="#rest-api">REST API</a></li>
+        <li><a href="#sessions-limits">Sessions &amp; Limits</a></li>
       </ul>
     </aside>
   </div>
@@ -269,6 +468,6 @@ dpdk {
     </div>
   </footer>
 
-  <script type="module" src="../assets/js/site.js"></script>
+  <script type="module" src="../assets/js/site.js?v=1.0"></script>
 </body>
 </html>

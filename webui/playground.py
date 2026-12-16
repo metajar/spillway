@@ -38,27 +38,54 @@ from .models import (
     OffsetTerm,
     RuleRecord,
     RuleSpec,
+    U32_MAX,
     ValidationError,
+    _bounded_text,
+    _check_keys,
+    _parse_bool,
+    _parse_int,
     format_cli_rule,
 )
 
 
+# 65,535-byte IPv6 payload, IPv6 header and one tagged Ethernet header.
+MAX_RAW_BYTES = 65535 + 40 + 18
+MAX_HEX_CHARS = MAX_RAW_BYTES * 3
+MAX_SIGNATURE_SAMPLES = 256
+MAX_SIGNATURE_BYTES = 1024 * 1024
+MAX_TRACE_RULES = 4096
+MAX_TRACE_IPSET_ENTRIES = 100_000
+_PACKET_FIELDS = {
+    "raw_hex", "tunnel_decap", "src_ip", "dst_ip", "proto", "src_port", "dst_port", "ttl", "ip_id",
+    "dscp", "tcp_flags", "icmp_type", "icmp_code", "fragment_flags", "vlan", "payload_hex",
+    "payload_text", "pkt_len",
+}
+
+
 def _clean_hex(text: str) -> bytes:
-    cleaned = re.sub(r"[^0-9a-fA-F]", "", text or "")
-    if len(cleaned) % 2 == 1:
-        cleaned = cleaned[:-1]
-    if not cleaned:
-        return b""
+    text = _bounded_text(text, "packet hex", MAX_HEX_CHARS)
+    # Accept whitespace and conventional byte separators, not arbitrary text.
+    cleaned = re.sub(r"[ \t\r\n:-]", "", text)
     try:
-        return bytes.fromhex(cleaned)
+        raw = bytes.fromhex(cleaned)
     except ValueError as exc:
-        raise ValidationError(f"Invalid hex string: {exc}") from exc
+        raise ValidationError("Invalid packet hex: expected complete hexadecimal bytes") from exc
+    if len(raw) > MAX_RAW_BYTES:
+        raise ValidationError(f"Raw packet exceeds {MAX_RAW_BYTES} bytes")
+    return raw
 
 
 def _build_synthetic_packet(spec: dict[str, Any]) -> tuple[bytes, dict[str, Any]]:
     """Build raw L3+L4+payload bytes and parsed metadata from structured JSON fields."""
-    src_str = str(spec.get("src_ip") or "203.0.113.55").strip()
-    dst_str = str(spec.get("dst_ip") or "198.51.100.10").strip()
+    def address_text(key: str, default: str) -> str:
+        raw = spec.get(key)
+        text = default if raw in (None, "") else _bounded_text(raw, key, 128).strip()
+        if "%" in text:
+            raise ValidationError(f"{key} must be an unscoped IP address")
+        return text
+
+    src_str = address_text("src_ip", "203.0.113.55")
+    dst_str = address_text("dst_ip", "198.51.100.10")
     try:
         src_addr = ipaddress.ip_address(src_str)
         dst_addr = ipaddress.ip_address(dst_str)
@@ -68,25 +95,37 @@ def _build_synthetic_packet(spec: dict[str, Any]) -> tuple[bytes, dict[str, Any]
         raise ValidationError("src_ip and dst_ip must have the same IP version")
 
     is_ip6 = src_addr.version == 6
-    proto = int(spec.get("proto", 17))
-    sport = int(spec.get("src_port", 12345))
-    dport = int(spec.get("dst_port", 53))
-    ttl = int(spec.get("ttl", 64)) & 0xFF
-    ip_id = int(spec.get("ip_id", 0x1234)) & 0xFFFF
-    dscp = int(spec.get("dscp", 0)) & 0x3F
-    tcp_flags = int(spec.get("tcp_flags", 0x02)) & 0xFF
-    icmp_type = int(spec.get("icmp_type", 8)) & 0xFF
-    icmp_code = int(spec.get("icmp_code", 0)) & 0xFF
-    frag_flags = int(spec.get("fragment_flags", 0)) & 0x0F
-    vlan = spec.get("vlan")
-    vlan_id = int(vlan) & 0xFFF if vlan not in (None, "") else None
+    def number(key: str, default: int, hi: int) -> int:
+        return _parse_int(spec.get(key, default), key, 0, hi)
 
-    if spec.get("payload_hex"):
-        payload = _clean_hex(str(spec["payload_hex"]))
-    elif spec.get("payload_text"):
-        payload = str(spec["payload_text"]).encode("utf-8")
-    else:
-        payload = b""
+    proto = number("proto", 17, 255)
+    sport = number("src_port", 12345, 65535)
+    dport = number("dst_port", 53, 65535)
+    ttl = number("ttl", 64, 255)
+    ip_id = number("ip_id", 0x1234, 65535)
+    dscp = number("dscp", 0, 63)
+    tcp_flags = number("tcp_flags", 0x02, 255)
+    icmp_type = number("icmp_type", 8, 255)
+    icmp_code = number("icmp_code", 0, 255)
+    frag_flags = number("fragment_flags", 0, 15)
+    vlan_id = number("vlan", 0, 4095) if spec.get("vlan") not in (None, "") else None
+    pkt_max = 65535 + (40 if is_ip6 else 0)
+    want_len = number("pkt_len", 0, pkt_max) if spec.get("pkt_len") not in (None, "") else 0
+
+    payload_hex = spec.get("payload_hex")
+    payload_text = spec.get("payload_text")
+    payload = _clean_hex(payload_hex) if payload_hex is not None else b""
+    if payload_text is not None:
+        text = _bounded_text(payload_text, "payload_text", 65535)
+        if not payload_hex:
+            try:
+                payload = text.encode("utf-8")
+            except UnicodeEncodeError as exc:
+                raise ValidationError("payload_text must be valid UTF-8") from exc
+    transport_len = 20 if proto == 6 else 8 if proto in (1, 17, 58) else 0
+    ip_len = 40 if is_ip6 else 20
+    if ip_len + transport_len + len(payload) > pkt_max:
+        raise ValidationError("Synthetic payload exceeds the IP packet length limit")
 
     # Build L4
     if proto == 17:  # UDP
@@ -119,13 +158,11 @@ def _build_synthetic_packet(spec: dict[str, Any]) -> tuple[bytes, dict[str, Any]
     # Build L3
     if not is_ip6:
         tot_len = 20 + len(l4)
-        if spec.get("pkt_len"):
-            want_len = int(spec["pkt_len"])
-            if want_len > tot_len:
-                pad = b"\x00" * (want_len - tot_len)
-                l4 += pad
-                payload += pad
-                tot_len = want_len
+        if want_len > tot_len:
+            pad = b"\x00" * (want_len - tot_len)
+            l4 += pad
+            payload += pad
+            tot_len = want_len
         flags_frag = 0
         if frag_flags & FRAG_DF:
             flags_frag |= 0x4000
@@ -151,13 +188,11 @@ def _build_synthetic_packet(spec: dict[str, Any]) -> tuple[bytes, dict[str, Any]
         l3_hdr_len = 20
     else:
         plen = len(l4)
-        if spec.get("pkt_len"):
-            want_len = int(spec["pkt_len"])
-            if want_len > 40 + plen:
-                pad = b"\x00" * (want_len - 40 - plen)
-                l4 += pad
-                payload += pad
-                plen = len(l4)
+        if want_len > 40 + plen:
+            pad = b"\x00" * (want_len - 40 - plen)
+            l4 += pad
+            payload += pad
+            plen = len(l4)
         vtcfl = (6 << 28) | ((dscp << 2) << 20)
         l3_hdr = struct.pack(
             "!IHBB16s16s",
@@ -516,8 +551,14 @@ def evaluate_packet(
     tunnel_decap: bool = False,
 ) -> dict[str, Any]:
     """Simulate a packet through the ordered FastACL ruleset and return full trace + byte highlights."""
-    if packet_input.get("raw_hex"):
-        raw, meta = parse_raw_packet(str(packet_input["raw_hex"]), tunnel_decap=tunnel_decap)
+    if not isinstance(packet_input, dict):
+        raise ValidationError("Expected JSON packet specification")
+    _check_keys(packet_input, _PACKET_FIELDS, "packet")
+    if "tunnel_decap" in packet_input:
+        tunnel_decap = _parse_bool(packet_input["tunnel_decap"], "tunnel_decap")
+    raw_hex = packet_input.get("raw_hex")
+    if raw_hex not in (None, ""):
+        raw, meta = parse_raw_packet(raw_hex, tunnel_decap=tunnel_decap)
     else:
         raw, meta = _build_synthetic_packet(packet_input)
 
@@ -525,7 +566,10 @@ def evaluate_packet(
     winner: dict[str, Any] | None = None
     matched_spans: list[dict[str, Any]] = []
 
+    ipset_work = 0
     for rank, rule in enumerate(rules, start=1):
+        if rank > MAX_TRACE_RULES:
+            raise ValidationError("Packet trace exceeds the rule evaluation limit")
         # Skip expired TTL rules
         if rule.action.ttl_sec > 0 and rule.stats.remaining_ttl_sec == 0:
             trace.append(
@@ -541,6 +585,11 @@ def evaluate_packet(
             )
             continue
 
+        for set_id in (rule.match.src_ipset_id, rule.match.dst_ipset_id):
+            if set_id is not None:
+                ipset_work += len(ipset_entries.get(set_id, ()))
+        if ipset_work > MAX_TRACE_IPSET_ENTRIES:
+            raise ValidationError("Packet trace exceeds the IP set evaluation limit")
         matched, reasons, spans = _eval_rule_match(rule.match, meta, ipset_entries)
         trace.append(
             {
@@ -617,10 +666,34 @@ def analyze_signature_diff(
     """Compare attack vs clean packet hex samples and synthesize invariant byte/bit offset terms."""
     if base not in ("l3", "l4", "payload"):
         raise ValidationError("base must be 'l3', 'l4', or 'payload'")
-    attacks = [_clean_hex(s) for s in attack_hex_list if _clean_hex(s)]
+    if clean_hex_list is None:
+        clean_hex_list = []
+    if not isinstance(attack_hex_list, list) or not isinstance(clean_hex_list, list):
+        raise ValidationError("Packet samples must be lists of hex strings")
+    if len(attack_hex_list) + len(clean_hex_list) > MAX_SIGNATURE_SAMPLES:
+        raise ValidationError(f"Provide at most {MAX_SIGNATURE_SAMPLES} packet samples")
+    dst = MatchSpec.from_dict({"dst": dst_prefix, "proto": proto, "dst_port": dst_port})
+    order = _parse_int(order, "order", 0, U32_MAX)
+    total = 0
+
+    def decode(samples: list[str]) -> list[bytes]:
+        nonlocal total
+        decoded = []
+        for sample in samples:
+            raw = _clean_hex(sample)
+            if len(raw) > 65535:
+                raise ValidationError("Signature samples may contain at most 65535 bytes each")
+            total += len(raw)
+            if total > MAX_SIGNATURE_BYTES:
+                raise ValidationError("Signature sample data exceeds 1 MiB")
+            if raw:
+                decoded.append(raw)
+        return decoded
+
+    attacks = decode(attack_hex_list)
     if len(attacks) < 2:
         raise ValidationError("Provide at least 2 non-empty hex attack samples to find invariant bytes")
-    cleans = [_clean_hex(s) for s in (clean_hex_list or []) if _clean_hex(s)]
+    cleans = decode(clean_hex_list)
 
     min_len = min(len(a) for a in attacks)
     if min_len == 0:
@@ -724,12 +797,7 @@ def analyze_signature_diff(
             clean_hits += 1
 
     match_dict: dict[str, Any] = {"offsets": [t.to_dict() for t in terms]}
-    if dst_prefix:
-        match_dict["dst"] = dst_prefix
-    if proto is not None:
-        match_dict["proto"] = proto
-    if dst_port is not None:
-        match_dict["dst_port"] = [dst_port, dst_port]
+    match_dict.update(dst=dst.dst, proto=dst.proto, dst_port=dst.dst_port)
 
     suggested_spec: RuleSpec | None = None
     if terms:
@@ -742,15 +810,17 @@ def analyze_signature_diff(
         )
 
     # Also detect longest printable exact ASCII run for optional substring matching
-    best_ascii = ""
-    cur_ascii: list[int] = []
-    for st in byte_stats:
+    best_start = best_len = run_start = run_len = 0
+    for idx, st in enumerate(byte_stats):
         if st["exact_byte"] and st["distinguishing"] and 32 <= st["value"] <= 126:
-            cur_ascii.append(st["value"])
-            if len(cur_ascii) > len(best_ascii):
-                best_ascii = bytes(cur_ascii).decode("ascii")
+            if run_len == 0:
+                run_start = idx
+            run_len += 1
+            if run_len > best_len:
+                best_start, best_len = run_start, run_len
         else:
-            cur_ascii = []
+            run_len = 0
+    best_ascii = bytes(st["value"] for st in byte_stats[best_start : best_start + best_len]).decode("ascii")
 
     confidence = 0.0
     if terms:

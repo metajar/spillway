@@ -1,12 +1,12 @@
 # Spillway
 
-A high-performance inline packet-filtering plugin and DDoS scrubber control plane for
-[FD.io VPP](https://fd.io/), built for mitigation at 100 Gbps line rate. Spillway implements the
-[RFC 8955](https://www.rfc-editor.org/rfc/rfc8955) (IPv4) and
-[RFC 8956](https://www.rfc-editor.org/rfc/rfc8956) (IPv6) FlowSpec match model as
-a VPP feature-arc node, designed to act as a scrubbing data plane driven by its
-built-in Web UI, GoBGP, or an external detection system (for example FastNetMon)
-over VPP's CLI and binary API.
+A high-performance inline packet-filtering plugin and DDoS scrubber control plane
+for [FD.io VPP](https://fd.io/). Spillway implements the [RFC
+8955](https://www.rfc-editor.org/rfc/rfc8955) (IPv4) and [RFC
+8956](https://www.rfc-editor.org/rfc/rfc8956) (IPv6) FlowSpec match model as a VPP
+feature-arc node, designed to act as a scrubbing data plane driven by its built-in
+Web UI, GoBGP, or an external detection system (for example FastNetMon) over VPP's
+CLI and binary API.
 
 Spillway is built on the `fastacl` data-plane primitives from
 [FastACL — Community Edition](https://github.com/FastNetMon/FastACL-Community)
@@ -19,6 +19,11 @@ Plugin documentation in VPP's own format, covering the classifier architecture,
 is at [`src/plugins/fastacl/fastacl.rst`](src/plugins/fastacl/fastacl.rst) — the
 location VPP expects a plugin's docs, so it works unchanged if the plugin is
 built inside a VPP tree.
+
+**Spillway 1.0 has not been tested on physical NICs.** Read the
+[known limits of 1.0](https://spillway.henrynetworks.com/docs/reference.html#known-limits)
+before you put it into production, and the
+[upgrade notes](webui/README.md#upgrade-and-rollback) if you already run an earlier version.
 
 ## Features
 
@@ -47,7 +52,7 @@ built inside a VPP tree.
   so `proto 17 dst-port 53 action drop` filters IPv4 and IPv6, rather than
   silently exempting IPv6.
 - **Per-rule and aggregate counters**, including packet/byte totals and
-  wire-rate telemetry (pps, L3 bps, and L1 bps accounting for framing overhead).
+  rate telemetry (pps, L3 bps, and L1 bps accounting for framing overhead).
 - **Routed and bridged operation** from one datapath: the filter attaches to the
   `ip4-unicast` / `ip6-unicast` arcs and to `l2-input-ip4` / `l2-input-ip6`.
 - **VPP binary API and CLI** for every operation.
@@ -63,15 +68,21 @@ cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
 make -C build -j"$(nproc)"
 ```
 
-The result is `build/lib/vpp_plugins/fastacl_plugin.so`. Point VPP at it with a
-`plugin_path`, or copy it into VPP's plugin directory:
+The result is `build/lib/vpp_plugins/fastacl_plugin.so`. Copy it into VPP's plugin
+directory, or add its directory in `startup.conf`. Use `add-path`: `path` replaces
+VPP's own plugin directory, which hides all other plugins, DPDK included.
 
 ```
 plugins {
-  path /path/to/build/lib/vpp_plugins
+  add-path /path/to/build/lib/vpp_plugins
   plugin fastacl_plugin.so { enable }
 }
+dpdk { no-pci }
 ```
+
+**Never start VPP with the DPDK plugin and without a `dpdk` stanza: it then takes
+every NIC of the host that is down away from Linux.** `no-pci` leaves all NICs alone.
+To use NICs, replace it with a stanza that names them, as in [Tuning](#tuning).
 
 ## Testing
 
@@ -102,25 +113,43 @@ already installed locally, run natively without Docker:
 ./tests/run.sh --native
 ```
 
+To run the suite against a plugin built with AddressSanitizer and
+UndefinedBehaviorSanitizer, set `FASTACL_SANITIZE=1` inside the test container.
+The build is off by default, and a full run needs about 15 GB of memory:
+
+```sh
+# Uses the image that ./tests/run.sh builds
+docker run --rm -e FASTACL_SANITIZE=1 -v "$PWD:/src:ro" fastacl-vpp-test:2510
+```
+
 ## Web UI
 
 A zero-dependency browser-based management console under [`webui/`](webui/)
 provides username/password authentication, visual RFC 8955/8956 rule creation,
 DDoS mitigation templates, CLI script & bulk CIDR batch import, hitless
 drag-and-drop rule reordering, live counter sparklines, interface toggles, and
-TSS/TupleMerge classifier inspection.
+TSS/TupleMerge classifier inspection. The CLI starts a background scheduler for
+per-VIP anomaly detection and auto-mitigation, and refreshes enabled threat feeds
+according to each feed's `interval_sec`. It runs every 10 seconds by default; set
+`--automation-interval SECONDS` or `FASTACL_UI_AUTOMATION_INTERVAL` to change it
+(`0` disables scheduling).
 
 ```sh
 # Connect to a live VPP instance
-FASTACL_UI_USER=admin FASTACL_UI_PASS=changeme \
-  python3 -m webui --backend vpp --api-socket /run/vpp/api.sock
+FASTACL_UI_USER=admin FASTACL_UI_PASS=replace-with-strong-password \
+  python3 -m webui --backend vpp --host 127.0.0.1 --api-socket /run/vpp/api.sock
 
 # Or launch the built-in simulator with live demo traffic (no VPP needed)
-python3 -m webui --backend mock --demo --user admin --password changeme
+python3 -m webui --backend mock --demo --host 127.0.0.1 --user admin --password changeme
 ```
 
-See [`webui/README.md`](webui/README.md) for all CLI flags, password hashing,
-environment variables, and Docker usage.
+Without `--host 127.0.0.1` the UI is reachable from the network over plain HTTP. To use it
+from elsewhere, put a TLS proxy in front.
+
+The Docker images refuse to start without a strong password or password hash,
+except in demo mode with the mock backend. See [`webui/README.md`](webui/README.md)
+for CLI flags, environment variables, credentials, request limits, the reverse
+proxy setup, and recovery after a VPP restart.
 
 ## Quick start
 
@@ -163,9 +192,9 @@ show fastacl sampling
 
 ### Tuning
 
-One startup-config knob sizes the classifier's hash tables. It is allocated per
-rule *shape*, so raise it for large rule sets — a million-rule table runs
-`1048576`. Values below `1024` are clamped up.
+`tss-bihash-buckets` sizes the classifier's hash tables. It is allocated per rule
+*shape*, so raise it for large rule sets. The maximum is `1048576`: VPP does not
+start with a higher value. Values below `1024` are clamped up.
 
 ```
 fastacl {
@@ -173,17 +202,46 @@ fastacl {
 }
 ```
 
+This is only the `fastacl` stanza; keep your `dpdk` stanza.
+
 TupleMerge is on by default with no configuration; `tuple-merge off` in the same
 stanza selects plain Tuple Space Search instead. TupleMerge
 lets rules with nearby prefix lengths share one tuple, so `show fastacl tuples`
 reports far fewer tuples for the same rule set; verdicts are identical.
 
-(`tss-bihash-memory-mb` is still parsed so old configurations start, but it does
-nothing: the classifier's hash tables set `BIHASH_USE_HEAP` and allocate from
-the VPP main heap. Size the main heap instead.)
+The same stanza takes four limits. None of them accepts `0`:
 
-The settings outside the `fastacl` stanza matter as much as the one inside it.
-A 32-worker ConnectX-7 box carrying a million rules at 100 GbE runs:
+| Setting | Default | Limits |
+| --- | --- | --- |
+| `max-rules` | `1048576` | Installed rules |
+| `max-tuples` | `256` | Tuples; with TupleMerge one can hold several mask shapes |
+| `max-ipset-entries` | `1048576` | Entries in all IP sets together |
+| `tuple-memory` | the main-heap budget | Memory for all tuple hash tables, e.g. `2G` |
+
+Rules and IP sets share a budget in the VPP main heap, measured once at startup:
+the heap size less what VPP already uses, 32 MB for growth, and a reserve of
+32 MB or one eighth of the heap, whichever is larger. The tuple hash tables live
+outside the main heap and are limited by `tuple-memory`.
+
+A rule or IP set entry that does not fit is refused with `TABLE_TOO_BIG` (-99);
+what is already installed keeps matching. `show fastacl memory` prints both
+memory limits and what is used. To make room, raise the limit or heap in
+`startup.conf` and restart VPP, or delete all rules of a tuple (`show fastacl
+tuples` lists them; with TupleMerge a tuple can hold several mask shapes).
+Deleting single rules frees only part of their memory: a tuple stays charged for
+the most rules it has held.
+
+(`tss-bihash-memory-mb` is still parsed so old configurations start, but it does
+nothing. Use `tuple-memory` instead.)
+
+The settings outside the `fastacl` stanza matter as much as the one inside it. The
+values below are from the [FastACL — Community
+Edition](https://github.com/FastNetMon/FastACL-Community) documentation, which
+reports them for a 32-worker ConnectX-7 host with a million rules at 100 GbE.
+Spillway has not tested them on physical NICs. Add them to the packaged
+`startup.conf` as a starting point. The `dpdk` stanza names each NIC that VPP may
+take; remove `dpdk { no-pci }` if you had it, and never leave the stanza out (see
+[Building](#building)):
 
 ```
 memory  { main-heap-size 12G  main-heap-page-size 2M }
@@ -201,27 +259,42 @@ dpdk {
 
 - `num-rx-desc` is the one that surprises people. Large RX buffers evict the
   rule table from the last-level cache and every per-rule counter write becomes
-  a cache miss; 4096 measures an order of magnitude less ingress loss than 8192
-  at a million rules. Nothing in the plugin sets it.
+  a cache miss; FastACL reports an order of magnitude less ingress loss with 4096
+  than with 8192 at a million rules. Nothing in the plugin sets it.
 - `statseg size` has to cover the per-rule counters —
-  `rules x (workers + 1) x 16` bytes.
-- `main-heap-size` has to cover the classifier: every tuple's hash table comes
-  off the main heap. 2 MB pages are worth setting.
+  `rules x (workers + 1) x 16` bytes, times 2.5 because the counters are copied
+  as they grow.
+- `main-heap-size` has to cover the rules and IP sets. The default `max-rules`
+  needs about 2 GB without workers and 7 GB with 31. 2 MB pages are worth setting.
+- Size the host for `main-heap-size` plus `tuple-memory`, and leave
+  `vm.overcommit_memory` at `0` or `1`. With 2 MB heap pages the tuple tables ask
+  for transparent huge pages, so set
+  `/sys/kernel/mm/transparent_hugepage/enabled` to `madvise` or `always`.
 - `rss { ipv4 ipv6 }` is not optional for dual-stack work. Without `ipv6` in the
   list the NIC hashes the whole family to one queue, and one worker.
+- Disable `api-trace` in production (the stock `startup.conf` enables it; the
+  all-in-one image removes it). VPP keeps a copy of every binary API message in
+  the main heap, and rule batches eventually exhaust it.
 
 ## Performance notes
 
-Classification cost is a function of the number of **distinct mask shapes**, not
-the number of rules — a thousand rules that share one shape cost roughly the
-same as one rule. A rule set spread across many shapes costs proportionally more,
-because each shape is a separate hash probe. When sizing a deployment, count
-shapes with `show fastacl tuples` rather than counting rules.
+Classification cost is a function of the number of **distinct mask shapes**, not the
+number of rules, as long as the hash key covers the whole match. Rules with the same
+key, such as many port rules for one host, are checked one by one: use a port range
+or an IP set instead. `deepest` in `show fastacl tuples` shows the longest such
+chain. Very large tables also cost more, because they outgrow the CPU caches. A rule
+set spread across many shapes costs proportionally more, because each shape is a
+separate hash probe. When sizing a deployment, count shapes with `show fastacl
+tuples` rather than counting rules.
 
-Sustaining 100 Gbps at small frame sizes requires the usual VPP data-plane
-hygiene: multiple worker threads each pinned to a dedicated core, RSS spreading
-traffic across as many receive queues as there are workers, isolated cores
-(`isolcpus`, `nohz_full`, `rcu_nocbs`), and C-states limited.
+In containers on a shared virtual machine, VPP 25.10 dropped 10.1, 19.7 and 36.2
+million packets per second with 1, 2 and 4 workers and 10,000 rules. VPP's own packet
+generator made the packets, so no NIC was involved.
+
+High packet rates require the usual VPP data-plane hygiene: multiple worker threads
+each pinned to a dedicated core, RSS spreading traffic across as many receive queues
+as there are workers, isolated cores (`isolcpus`, `nohz_full`, `rcu_nocbs`), and
+C-states limited.
 
 ## Attribution and license
 

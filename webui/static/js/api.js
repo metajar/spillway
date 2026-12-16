@@ -15,7 +15,22 @@ export class ApiError extends Error {
   }
 }
 
-async function request(path, options = {}) {
+let lastMutation = null;
+
+// A double-click or double-submit repeats the request still in flight: share its response.
+function request(path, options = {}) {
+  if (!options.method) return send(path, options);
+  const key = `${options.method} ${path} ${JSON.stringify(options.body)}`;
+  if (lastMutation?.key === key) return lastMutation.promise;
+  const entry = { key };
+  lastMutation = entry;
+  entry.promise = send(path, options).finally(() => {
+    if (lastMutation === entry) lastMutation = null;
+  });
+  return entry.promise;
+}
+
+async function send(path, options) {
   const init = {
     credentials: "same-origin",
     headers: { Accept: "application/json", ...(options.headers || {}) },
@@ -27,6 +42,7 @@ async function request(path, options = {}) {
   }
 
   const resp = await fetch(path, init);
+  if (options.blob && resp.ok) return resp.blob();
   const contentType = resp.headers.get("Content-Type") || "";
   let data = null;
   if (contentType.includes("application/json")) {
@@ -39,10 +55,17 @@ async function request(path, options = {}) {
     if (resp.status === 401 && path !== "/api/auth/login" && onUnauthorized) {
       onUnauthorized();
     }
-    const msg =
+    let msg =
       (data && typeof data === "object" && data.error) ||
       `Request failed (${resp.status})`;
     const details = data && typeof data === "object" ? data.details : null;
+    if (Array.isArray(details)) {
+      const first = details.slice(0, 3).map((d) => {
+        const where = d.line !== undefined ? `Line ${d.line}` : `Rule ${d.index + 1}`;
+        return `${where}: ${d.error}`;
+      });
+      msg = `${msg} — ${first.join("; ")}`;
+    }
     throw new ApiError(msg, resp.status, details);
   }
   return data;
@@ -98,6 +121,12 @@ export const api = {
   exportText: (format) =>
     request(`/api/rules/export?format=${encodeURIComponent(format)}`, {
       headers: { Accept: "*/*" },
+    }),
+
+  exportFile: (format) =>
+    request(`/api/rules/export?format=${encodeURIComponent(format)}`, {
+      headers: { Accept: "*/*" },
+      blob: true,
     }),
 
   clearCounters: () => request("/api/counters/clear", { method: "POST" }),
@@ -182,6 +211,14 @@ export const api = {
   saveClusterNode: (payload) => request("/api/cluster/nodes", { method: "POST", body: payload }),
   deleteClusterNode: (nodeId) => request(`/api/cluster/nodes/${nodeId}`, { method: "DELETE" }),
   syncCluster: () => request("/api/cluster/sync", { method: "POST" }),
+
+  getRecovery: () => request("/api/recovery"),
+  retryQuarantine: () => request("/api/recovery/quarantine/retry", { method: "POST" }),
+  discardQuarantined: (id) =>
+    request(`/api/recovery/quarantine/${encodeURIComponent(id)}`, { method: "DELETE" }),
+  forgetInterface: (name) =>
+    request(`/api/recovery/interfaces/${encodeURIComponent(name)}`, { method: "DELETE" }),
+  discardUnreadable: () => request("/api/recovery/unreadable", { method: "DELETE" }),
 
   // NIC Hardware Offload
   listOffload: () => request("/api/offload"),
