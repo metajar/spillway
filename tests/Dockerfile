@@ -13,6 +13,9 @@ COPY docker/apt-install.sh docker/install-vpp.sh /tmp/
 
 ARG VPP_REPO=2510
 ARG GOBGP_VERSION=4.12.0
+# From gobgp_${GOBGP_VERSION}_checksums.txt of the release.
+ARG GOBGP_SHA256_AMD64=d8c13378acab82f2c962b1dc865b431f0c3f111cd027099f3b8da3f0a5ec6e8c
+ARG GOBGP_SHA256_ARM64=f9709506edff175f91afada711b680fafb24cb44717b5fd384ff905c5eddaa81
 ENV DEBIAN_FRONTEND=noninteractive \
     VPP_REPO=${VPP_REPO} \
     GOBGP_VERSION=${GOBGP_VERSION}
@@ -35,10 +38,12 @@ RUN bash /tmp/apt-install.sh \
     && bash /tmp/install-vpp.sh "$VPP_REPO" \
       vpp vpp-dev vpp-plugin-core libvppinfra libvppinfra-dev python3-vpp-api \
     && ARCH="$(dpkg --print-architecture)" \
-    && curl -fsSL "https://github.com/osrg/gobgp/releases/download/v${GOBGP_VERSION}/gobgp_${GOBGP_VERSION}_linux_${ARCH}.tar.gz" \
-       | tar -xz -C /usr/local/bin gobgp gobgpd \
+    && curl -fsSL --retry 5 --retry-all-errors -o /tmp/gobgp.tar.gz "https://github.com/osrg/gobgp/releases/download/v${GOBGP_VERSION}/gobgp_${GOBGP_VERSION}_linux_${ARCH}.tar.gz" \
+    && SHA256="GOBGP_SHA256_${ARCH^^}" \
+    && echo "${!SHA256}  /tmp/gobgp.tar.gz" | sha256sum -c - \
+    && tar -xzf /tmp/gobgp.tar.gz -C /usr/local/bin gobgp gobgpd \
     && chmod +x /usr/local/bin/gobgp /usr/local/bin/gobgpd \
-    && rm -rf /var/lib/apt/lists/* /tmp/apt-install.sh /tmp/install-vpp.sh
+    && rm -rf /var/lib/apt/lists/* /tmp/apt-install.sh /tmp/install-vpp.sh /tmp/gobgp.tar.gz
 
 WORKDIR /work
 COPY tests/entrypoint.sh /usr/local/bin/fastacl-test-entrypoint

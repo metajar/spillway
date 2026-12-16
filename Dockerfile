@@ -55,7 +55,7 @@ RUN bash /tmp/apt-install.sh \
       python3 \
     && bash /tmp/install-vpp.sh "$VPP_REPO" vpp vpp-plugin-core libvppinfra python3-vpp-api \
     && ARCH="$(dpkg --print-architecture)" \
-    && curl -fsSL -o /tmp/gobgp.tar.gz "https://github.com/osrg/gobgp/releases/download/v${GOBGP_VERSION}/gobgp_${GOBGP_VERSION}_linux_${ARCH}.tar.gz" \
+    && curl -fsSL --retry 5 --retry-all-errors -o /tmp/gobgp.tar.gz "https://github.com/osrg/gobgp/releases/download/v${GOBGP_VERSION}/gobgp_${GOBGP_VERSION}_linux_${ARCH}.tar.gz" \
     && SHA256="GOBGP_SHA256_${ARCH^^}" \
     && echo "${!SHA256}  /tmp/gobgp.tar.gz" | sha256sum -c - \
     && tar -xzf /tmp/gobgp.tar.gz -C /usr/local/bin gobgp gobgpd \
