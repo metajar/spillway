@@ -881,6 +881,39 @@ def test_a_recovery_after_a_restart_brings_back_all_saved_entries(start, option)
     start(vpp, go_on)
 
 
+def _assert_recovery_brings_back_five(api: Api) -> None:
+    """VPP, the web UI's list and the saved state agree after VPP was started again."""
+    assert _unapplied(api) is None
+    api.restart_and_recover()
+    assert api.backend.entries("bl") == sorted(FIVE)
+    assert api.store.list_ipset_entries("bl") == sorted(FIVE)
+    _assert_silent(api, 30)
+    assert _saved_entries(api) == {"bl": sorted(FIVE)}
+
+
+def test_a_recovery_drops_an_entry_the_web_ui_could_not_save_before_it_was_killed(start, monkeypatch):
+    vpp = _counting()
+
+    def killed(api):
+        sid = api.add_ipset("bl", FIVE)
+        monkeypatch.setattr(api.server, "persist_desired_state", lambda **kwargs: False)
+        api.ok("POST", f"/api/ipsets/{sid}/entries", {"prefixes": [NEW]})
+
+    start(vpp, killed)
+    start(vpp, _assert_recovery_brings_back_five)
+
+
+def test_a_recovery_brings_back_the_saved_entries_after_a_set_of_the_same_size_ended_the_choice(start):
+    vpp = _open_choice(start)
+
+    def add(api):
+        sid, = (s["set_id"] for s in vpp.list_ipsets())
+        api.ok("POST", f"/api/ipsets/{sid}/entries", {"prefixes": [f"172.{i}.0.0/16" for i in range(16, 20)]})
+
+    start(vpp, add)
+    start(vpp, _assert_recovery_brings_back_five)
+
+
 def test_a_recovery_vpp_refuses_leaves_the_entries_of_the_live_sets(start, monkeypatch):
     """The connection was lost, not VPP: the set still has the one entry added before the restart."""
     vpp = _open_choice(start)

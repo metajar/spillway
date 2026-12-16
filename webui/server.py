@@ -1145,8 +1145,8 @@ class FastACLWebServer(ThreadingHTTPServer):
                     quarantine_rules(self.store, rejected)
                     relink_rules(self.backend, self.store, policers)
                 if from_store:
-                    if desired and not error and self.store.load_kv(OPEN_CHOICE_KEY):
-                        # The store can have entries of changes made before the web UI was started again.
+                    if desired and not error:
+                        # VPP has these entries now. The store can have others, of changes that were not saved.
                         keep_ipset_entries(desired, self.store)
                     self._unapplied_state = None  # applied, or kept as unreadable
                 self.keep_node_state(apply_node_state(self.backend, self.store, state=self._node_state()))
