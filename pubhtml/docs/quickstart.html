@@ -166,7 +166,32 @@ docker compose up -d --build</pre>
         </div>
 
         <h3 id="docker-nic">Attach network interfaces</h3>
-        <p>The image uses host interfaces through Linux <code>AF_PACKET</code> sockets. That works with any NIC but is much slower than DPDK. The image has no DPDK plugin, so it cannot take over a NIC: for high packet rates use the <a href="#build-vpp">bare-metal build</a>. You need two spare interfaces without IP addresses on the host, here <code>ens1f0</code> (dirty) and <code>ens1f1</code> (clean), and Docker Compose 2.24 or later.</p>
+        <p>The image uses host interfaces through Linux <code>AF_PACKET</code> sockets. That needs no DPDK support from the NIC, but the NIC must have a <a href="#docker-nic-offloads">transmit offload switched on</a>, and it is much slower than DPDK. The image has no DPDK plugin, so it cannot take over a NIC: for high packet rates use the <a href="#build-vpp">bare-metal build</a>. You need two spare interfaces without IP addresses on the host, here <code>ens1f0</code> (dirty) and <code>ens1f1</code> (clean), and Docker Compose 2.24 or later.</p>
+
+        <h4 id="docker-nic-offloads">Check the transmit offloads first</h4>
+        <p>Check both interfaces before you start the stack:</p>
+
+        <div class="code-frame">
+          <div class="code-frame-head">
+            <span>Shell: Show the Transmit Offloads</span>
+            <button type="button" class="copy-btn" data-copy="#cmd-docker-offloads">Copy</button>
+          </div>
+          <pre id="cmd-docker-offloads">for i in ens1f0 ens1f1; do
+  echo "$i"
+  ethtool -k "$i" | grep -E '^(tx-checksumming|generic-segmentation-offload|tcp-segmentation-offload):'
+done</pre>
+        </div>
+
+        <div class="callout callout-warn">
+          <div class="callout-head">
+            <span class="stamp stamp-ochre">FORWARDS NOTHING</span>
+            <span>If all three are <code>off</code></span>
+          </div>
+          <p>VPP 25.10 then receives packets on the interface, but none of the packets it sends leave the NIC. Nothing reports an error: VPP counts the packets as sent and the container is healthy.</p>
+          <p>Switch one on before you start the stack: <code>sudo ethtool -K ens1f0 tx on</code>, or <code>sudo ethtool -K ens1f0 gso on tso on</code>. Either was enough in our test. Run the check again, because not every NIC allows the change, and make the setting permanent in your network configuration. If the NIC allows neither, use DPDK with the <a href="#build-vpp">bare-metal build</a>.</p>
+          <p>We saw this on virtual interfaces (<code>veth</code> and <code>virtio</code>) with VPP 25.10. Physical NICs and VPP 26.06 are not tested.</p>
+        </div>
+
         <p>Write the VPP commands for your network to <code>interfaces.vpp</code> next to <code>docker-compose.yml</code>:</p>
 
         <div class="code-frame">

@@ -118,6 +118,10 @@
                 <td>Size the host for software filtering, and test it with your NIC and traffic before you rely on it.</td>
               </tr>
               <tr>
+                <td><strong>The container image forwards nothing through a NIC with all transmit offloads off.</strong><br>If transmit checksum offload, GSO and TSO are all off, packets that VPP 25.10 sends on an <code>AF_PACKET</code> host interface never leave the NIC, but VPP counts them as sent. Seen on virtual interfaces; physical NICs and VPP 26.06 are not tested.</td>
+                <td><a href="quickstart.html#docker-nic-offloads">Check the offloads</a> before you start, and switch one on with <code>ethtool -K</code>. If the NIC does not allow it, use DPDK.</td>
+              </tr>
+              <tr>
                 <td><strong>Many port rules for one host are checked one by one.</strong><br>100 of them cost about 1,300 to 3,000 clocks, 1,000 about 15,000 to 40,000. Packets to hosts next to it can pay this too.</td>
                 <td>Use one rule with a port range instead of many single ports. Watch <code>deepest</code> in <code>show fastacl tuples</code>.</td>
               </tr>
