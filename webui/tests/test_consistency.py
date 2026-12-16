@@ -856,6 +856,167 @@ def test_rollback_after_a_failed_entry_write(monkeypatch, failure, entries):
     assert _entries(live) == {"block": entries, "other": {A, FOREIGN}}
 
 
+# ---------------------------------------------------------------------------
+# A set keeps the entries it is to keep while its contents are replaced
+# ---------------------------------------------------------------------------
+
+C = "10.3.0.0/16"
+
+
+class _WatchedVppApi(_FakeVppApi):
+    """Records the writes to IP sets, and the entries of the first set after each of them."""
+
+    def __init__(self, *entries):
+        super().__init__()
+        self.ipsets[0] = {"name": "deny", "is_ip6": False, "entries": set(entries)}
+        self.next_id = 1
+        self.forget()
+
+    def forget(self):
+        self.writes, self.seen, self.fail_at = [], [], None
+
+    def _done(self, *write):
+        self.writes.append(write)
+        self.seen.append(set(self.ipsets[0]["entries"]))
+        return SimpleNamespace(retval=0)
+
+    def fastacl_ipset_clear(self, set_id):
+        super().fastacl_ipset_clear(set_id)
+        return self._done("clear")
+
+    def fastacl_ipset_entry_add_del(self, set_id, is_add, prefix):
+        if len(self.writes) == self.fail_at:
+            self.fail_at = None
+            return SimpleNamespace(retval=-1)
+        super().fastacl_ipset_entry_add_del(set_id, is_add, prefix)
+        return self._done("add" if is_add else "del", prefix)
+
+
+def _after_a_restart(fake):
+    """The backend of a web UI started while VPP ran on: it knows only how many entries a set has."""
+    fake.forget()
+    return VPPBackend(vpp_client=SimpleNamespace(api=fake))
+
+
+def _watched_feed(store, *entries, live=None):
+    fake = _WatchedVppApi(*(entries if live is None else live))
+    store.replace_ipset_entries("deny", list(entries))
+    return fake, store.upsert_feed({"name": "deny", "ipset_name": "deny"})
+
+
+def test_feed_sync_after_a_restart_never_lets_a_listed_source_through(store):
+    fake, feed = _watched_feed(store, A, B)
+    backend = _after_a_restart(fake)
+
+    apply_threat_feed(feed, [A, B], backend, store)
+    assert fake.seen and all(seen == {A, B} for seen in fake.seen)
+
+    fake.forget()
+    apply_threat_feed(feed, [A, B], backend, store)
+    assert fake.writes == []
+    apply_threat_feed(feed, [B, C], backend, store)
+    assert fake.writes == [("add", C), ("del", A)]
+
+
+def test_feed_sync_of_a_changed_feed_after_a_restart_adds_before_it_removes(store):
+    fake, feed = _watched_feed(store, A, B)
+
+    apply_threat_feed(feed, [B, C], _after_a_restart(fake), store)
+
+    assert fake.writes == [("add", B), ("add", C), ("del", A)]
+    assert fake.ipsets[0]["entries"] == {B, C} and store.list_ipset_entries("deny") == [B, C]
+
+
+def test_feed_sync_into_a_set_empty_at_the_restart_remembers_its_entries(store):
+    fake, feed = _watched_feed(store)
+    backend = _after_a_restart(fake)
+    apply_threat_feed(feed, [A, B], backend, store)
+    fake.forget()
+    apply_threat_feed(feed, [A, C], backend, store)
+    assert fake.writes == [("add", C), ("del", B)]
+
+
+def test_feed_sync_clears_a_set_only_once_for_entries_of_another_program(store):
+    fake, feed = _watched_feed(store, A, live=(A, FOREIGN))
+    backend = _after_a_restart(fake)
+    apply_threat_feed(feed, [A, B], backend, store)
+    assert fake.ipsets[0]["entries"] == {A, B}
+    assert fake.writes.count(("clear",)) == 1
+    fake.forget()
+    apply_threat_feed(feed, [A, B], backend, store)
+    assert fake.writes == []
+
+
+@pytest.mark.parametrize("step", range(4))
+def test_feed_sync_that_fails_after_a_restart_keeps_the_old_entries(store, step):
+    fake, feed = _watched_feed(store, A, B, C)
+    backend = _after_a_restart(fake)
+    fake.fail_at = step  # adds B, FOREIGN, then removes A, C
+
+    with pytest.raises(BackendError, match="rv=-1") as caught:
+        apply_threat_feed(feed, [B, FOREIGN], backend, store)
+
+    assert not isinstance(caught.value, RecoveryRequiredError)
+    assert fake.ipsets[0]["entries"] == {A, B, C} and store.list_ipset_entries("deny") == [A, B, C]
+    assert ("clear",) not in fake.writes and all(B in seen for seen in fake.seen)
+
+
+def test_feed_sync_the_store_refuses_keeps_the_old_entries(monkeypatch, store):
+    fake, feed = _watched_feed(store, A, B)
+    backend = _after_a_restart(fake)
+
+    def fail(*_):
+        raise sqlite3.OperationalError("sync status write failed")
+
+    monkeypatch.setattr(store, "update_feed_sync", fail)
+    with pytest.raises(sqlite3.OperationalError, match="status write failed"):
+        apply_threat_feed(feed, [B, C], backend, store)
+
+    assert fake.ipsets[0]["entries"] == {A, B}
+    assert ("clear",) not in fake.writes and all(B in seen for seen in fake.seen)
+
+
+def test_a_failed_change_after_a_restart_takes_back_only_what_it_wrote():
+    fake = _WatchedVppApi(A, B)
+    backend = _after_a_restart(fake)
+
+    with pytest.raises(BackendError, match="later step"):
+        with backend.configuration_transaction(ipset_entries_map={"deny": [A, B]}):
+            with backend.configuration_transaction(ipset_entries_map={"deny": [A, B]}):
+                backend.ipset_entry_add_del(0, C)
+            raise BackendError("later step failed")
+
+    assert fake.ipsets[0]["entries"] == {A, B}
+    assert all({A, B} <= seen for seen in fake.seen)
+
+
+@pytest.mark.parametrize("stored", [[A], [A, "nonsense"]])
+def test_a_restore_over_a_set_of_another_size_keeps_the_entries_it_shares(stored):
+    fake = _WatchedVppApi(A, B)
+    state = {"ipsets": [{"name": "deny", "set_id": 0, "entries": [A, B, C]}], "rules": []}
+    _after_a_restart(fake).restore_state(state, ipset_entries_map={"deny": stored})
+    assert fake.ipsets[0]["entries"] == {A, B, C}
+    assert all({A, B} <= seen for seen in fake.seen)
+
+
+def test_a_recovery_from_a_lost_connection_keeps_the_entries_vpp_still_has():
+    fake = _WatchedVppApi(A, B)
+    backend = _after_a_restart(fake)
+    state = {"ipsets": [{"name": "deny", "set_id": 0, "entries": [A, B]}], "rules": []}
+    backend.reconnect_and_reconcile(state, vpp_client=SimpleNamespace(api=fake))
+    assert fake.seen and all(seen == {A, B} for seen in fake.seen)
+
+
+def test_entries_matched_only_by_number_are_not_taken_for_known(store):
+    """A restore may go by the number, but the next sync still finds another program's entry."""
+    fake, feed = _watched_feed(store, A, B, live=(A, FOREIGN))
+    backend = _after_a_restart(fake)
+    state = {"ipsets": [{"name": "deny", "set_id": 0, "entries": [A, B]}], "rules": []}
+    backend.restore_state(state, ipset_entries_map={"deny": [A, B]})
+    apply_threat_feed(feed, [A, B], backend, store)
+    assert fake.ipsets[0]["entries"] == {A, B}
+
+
 def test_snapshot_round_trips_ttl_and_ipset_rules():
     source = MockBackend()
     sid = source.create_ipset("block")["set_id"]

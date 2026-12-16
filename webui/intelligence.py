@@ -459,21 +459,10 @@ def apply_threat_feed(
         if existing is not None:
             if bool(existing["is_ip6"]) != is_ip6:
                 raise ValidationError(f"IP set {set_name!r} already exists with a different family")
-            set_id = existing["set_id"]
-            previous = backend._ipset_entries(existing)
-            if previous is None:
-                # Live contents are unknown or drifted: the feed fully determines
-                # the set's content, so rewrite instead of diffing a guess.
-                backend.clear_ipset(set_id)
-                previous = []
         else:
-            set_id = backend.create_ipset(set_name, is_ip6=is_ip6)["set_id"]
-            previous = []
-        old = {str(ipaddress.ip_network(p, strict=False)) for p in previous}
-        for pfx in sorted(normalized - old):
-            backend.ipset_entry_add_del(set_id, pfx, is_add=True)
-        for pfx in sorted(old - normalized):
-            backend.ipset_entry_add_del(set_id, pfx, is_add=False)
+            existing = backend.create_ipset(set_name, is_ip6=is_ip6)
+        set_id = existing["set_id"]
+        backend.replace_ipset_entries(existing, normalized, entries.get(set_name, []))
         store.replace_ipset_entries(set_name, sorted(normalized))
         store.update_feed_sync(feed["id"], "ok", len(normalized))
     return {

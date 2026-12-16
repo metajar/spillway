@@ -15,7 +15,7 @@ import re
 import threading
 import time
 from abc import ABC, abstractmethod
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from contextlib import contextmanager
 from dataclasses import replace
 from pathlib import Path
@@ -68,7 +68,7 @@ def _normalized_prefixes(prefixes: Any) -> set[str] | None:
     """Canonicalize prefixes the way VPP stores them (host bits masked, deduped).
 
     Returns None when a prefix is unparseable, so callers treat the list as
-    untrustworthy and converge by clear + re-add.
+    untrustworthy.
     """
     try:
         return {str(ipaddress.ip_network(str(p), strict=False)) for p in prefixes}
@@ -134,8 +134,8 @@ class FastACLBackend(ABC):
 
     def __init__(self) -> None:
         self._lock = threading.RLock()
-        # IDs of the sets written in the innermost configuration transaction.
-        self._written_ipsets: set[int] = set()
+        # The sets written in the innermost configuration transaction, with the prefixes added or removed.
+        self._written_ipsets: dict[int, set[str]] = {}
         # Set when rules may have new indices which saved ones do not follow yet.
         self.rules_readded = False
 
@@ -222,6 +222,30 @@ class FastACLBackend(ABC):
     def _ipset_entries(self, info: dict[str, Any]) -> list[str] | None:
         return info.get("entries")
 
+    def _note_ipset_entries(self, info: dict[str, Any], entries: set[str]) -> None:
+        """Let backends which cannot list the entries of a set remember them."""
+
+    def replace_ipset_entries(self, info: dict[str, Any], entries: set[str], maybe: Iterable[str]) -> None:
+        """Give a set exactly these normalized entries. Those it has already stay live throughout.
+
+        ``maybe`` are entries it can have if its contents are unknown. Any others can only be
+        removed by clearing the set, which lets traffic through until it is filled again.
+        """
+        set_id = info["set_id"]
+        known = self._ipset_entries(info)
+        old = _normalized_prefixes(maybe if known is None else known) or set()
+        # Adding an entry the set has already changes nothing.
+        for pfx in sorted(entries if known is None else entries - old):
+            self.ipset_entry_add_del(set_id, pfx)
+        for pfx in sorted(old - entries):
+            self.ipset_entry_add_del(set_id, pfx, is_add=False)
+        # It has all of them now, so if the number is right too, it has no others.
+        if next(s["n_entries"] for s in self.list_ipsets() if s["set_id"] == set_id) != len(entries):
+            self.clear_ipset(set_id)
+            for pfx in sorted(entries):
+                self.ipset_entry_add_del(set_id, pfx)
+        self._note_ipset_entries(info, entries)
+
     def _interface_names(self) -> dict[int, str]:
         return {i["sw_if_index"]: i["name"] for i in self.list_interfaces()}
 
@@ -303,13 +327,12 @@ class FastACLBackend(ABC):
 
         This is not packet-level atomicity. VPP may allocate new indices on rollback.
         A set whose live entries are unknown or drifted does not block the transaction:
-        its rollback target is the supplied committed list, and the compensation
-        rewrites it by clear + re-add instead of diffing an untrustworthy list.
+        its rollback target is the supplied committed list, see replace_ipset_entries().
         The entries of a set this transaction did not write are left alone.
         """
         with self._lock:
             before = self.export_state(ipset_entries_map)
-            outer, self._written_ipsets = self._written_ipsets, set()
+            outer, self._written_ipsets = self._written_ipsets, {}
             written = self._written_ipsets
             try:
                 with self._rollback(lambda: self._apply_state(
@@ -317,7 +340,8 @@ class FastACLBackend(ABC):
                 )):
                     yield
             finally:
-                outer |= written
+                for sid, prefixes in written.items():
+                    outer.setdefault(sid, set()).update(prefixes)
                 self._written_ipsets = outer
 
     def restore_state(
@@ -349,7 +373,7 @@ class FastACLBackend(ABC):
     def _apply_state(
         self, state: dict[str, Any], *, prune: bool = False, force_entries: bool = False,
         ipset_entries_map: dict[str, list[str]] | None = None, rejected: list[dict[str, Any]] | None = None,
-        written_ipsets: set[int] | None = None,
+        written_ipsets: dict[int, set[str]] | None = None,
     ) -> dict[str, Any]:
         existing = {s["name"]: s for s in self.list_ipsets()}
         definitions: dict[str, tuple[bool, set[str]]] = {}
@@ -443,28 +467,20 @@ class FastACLBackend(ABC):
             if info is None:
                 info = self.create_ipset(name, is_ip6, legacy_name=True)
             sid = info["set_id"]
-            previous = list(entries) if untouched else self._ipset_entries(info)
-            if previous is None:
-                # Live entries are undumpable (VPP reports only counts). The
-                # supplied committed list is a usable view of them only while its
-                # normalized size matches; otherwise converge by clear + re-add
-                # instead of diffing against a list known to be wrong.
-                committed = (
-                    None if ipset_entries_map is None else _normalized_prefixes(ipset_entries_map.get(name, []))
-                )
-                if force_entries or committed is None or len(committed) != info["n_entries"]:
-                    self.clear_ipset(sid)
-                    previous = []
-                else:
-                    previous = list(ipset_entries_map.get(name, []))
-            old = _normalized_prefixes(previous)
-            if old is None:
-                self.clear_ipset(sid)
-                old = set()
-            for pfx in sorted(entries - old):
-                self.ipset_entry_add_del(sid, pfx)
-            for pfx in sorted(old - entries):
-                self.ipset_entry_add_del(sid, pfx, is_add=False)
+            supplied = (ipset_entries_map or {}).get(name, [])
+            committed = _normalized_prefixes(supplied)
+            if untouched:
+                pass
+            elif (self._ipset_entries(info) is None and not force_entries and committed is not None
+                  and len(committed) == info["n_entries"]):
+                # VPP reports only counts. The supplied committed list is a usable view of the
+                # live entries while its size matches, but no proof, so it is not remembered.
+                for pfx in sorted(entries - committed):
+                    self.ipset_entry_add_del(sid, pfx)
+                for pfx in sorted(committed - entries):
+                    self.ipset_entry_add_del(sid, pfx, is_add=False)
+            else:
+                self.replace_ipset_entries(info, entries, [*supplied, *(written_ipsets or {}).get(sid, ())])
             for source_id, source_name in source_names.items():
                 if source_name == name:
                     destination_ids[source_id] = sid
@@ -1591,6 +1607,9 @@ class VPPBackend(FastACLBackend):
             return sorted(cached[1])
         return None
 
+    def _note_ipset_entries(self, info: dict[str, Any], entries: set[str]) -> None:
+        self._known_ipsets[info["set_id"]] = (info["name"], set(entries))
+
     def _write_ipset(self, method: str, set_id: int, **kwargs: Any) -> Any:
         """Call an IP set write; record the set unless the write certainly did not happen."""
         written = True
@@ -1603,7 +1622,9 @@ class VPPBackend(FastACLBackend):
             raise
         finally:
             if written:
-                self._written_ipsets.add(int(set_id))
+                prefixes = self._written_ipsets.setdefault(int(set_id), set())
+                if "prefix" in kwargs:
+                    prefixes.add(kwargs["prefix"])
 
     def create_ipset(self, name: str, is_ip6: bool = False, *, legacy_name: bool = False) -> dict[str, Any]:
         clean = _check_new_ipset_name(name, legacy_name)
@@ -1613,7 +1634,7 @@ class VPPBackend(FastACLBackend):
                 raise BackendError(f"fastacl_ipset_create({clean!r}) failed (rv={r.retval})")
             sid = int(r.set_id)
             self._known_ipsets[sid] = (clean, set())
-            self._written_ipsets.add(sid)
+            self._written_ipsets.setdefault(sid, set())
             return {"set_id": sid, "name": clean, "is_ip6": bool(is_ip6), "n_entries": 0}
 
     def delete_ipset(self, set_id: int) -> None:
@@ -2345,7 +2366,7 @@ class MockBackend(FastACLBackend):
             sid = self._next_ipset_id
             self._next_ipset_id += 1
             self._ipsets[sid] = {"name": clean, "is_ip6": bool(is_ip6), "entries": set()}
-            self._written_ipsets.add(sid)
+            self._written_ipsets.setdefault(sid, set())
             return {"set_id": sid, "name": clean, "is_ip6": bool(is_ip6), "n_entries": 0, "entries": []}
 
     def delete_ipset(self, set_id: int) -> None:
@@ -2356,14 +2377,14 @@ class MockBackend(FastACLBackend):
                 if r.match.dst_ipset_id == set_id or r.match.src_ipset_id == set_id:
                     raise BackendError(f"IP set #{set_id} is referenced by rule #{r.rule_index}")
             del self._ipsets[set_id]
-            self._written_ipsets.add(set_id)
+            self._written_ipsets.setdefault(set_id, set())
 
     def clear_ipset(self, set_id: int) -> None:
         with self._lock:
             if set_id not in self._ipsets:
                 raise NotFoundError(f"IP set #{set_id} not found")
             self._ipsets[set_id]["entries"].clear()
-            self._written_ipsets.add(set_id)
+            self._written_ipsets.setdefault(set_id, set())
 
     def ipset_entry_add_del(self, set_id: int, prefix: str, is_add: bool = True) -> None:
         import ipaddress as _ipa
@@ -2385,7 +2406,7 @@ class MockBackend(FastACLBackend):
                 s["entries"].add(norm)
             else:
                 s["entries"].discard(norm)
-            self._written_ipsets.add(set_id)
+            self._written_ipsets.setdefault(set_id, set()).add(norm)
 
     def get_scrub_config(self) -> dict[str, Any]:
         with self._lock:
