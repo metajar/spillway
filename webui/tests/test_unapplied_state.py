@@ -783,9 +783,75 @@ def test_auto_restore_ends_an_open_choice(start):
 def test_a_choice_ends_when_vpp_has_the_saved_state_again(start):
     vpp = _open_choice(start)
     vpp.vppctl_set("bl", *FIVE[:4])  # five again
-    start(vpp, lambda api: _unapplied(api) and pytest.fail("still reported"))
+
+    def go_on(api):
+        _assert_silent(api, 30)
+        assert _saved_entries(api) == {"bl": sorted(FIVE)}
+
+    start(vpp, go_on)
     vpp.vppctl_set("bl", FIVE[4])
-    start(vpp, lambda api: _assert_silent(api, 30))
+    start(vpp, lambda api: _assert_silent(api, 31))
+
+
+def test_a_set_made_again_with_as_many_entries_ends_the_choice_with_its_own(start):
+    vpp = _open_choice(start)
+    others = tuple(f"172.{i}.0.0/16" for i in range(16, 20))
+
+    def add(api):
+        sid, = (s["set_id"] for s in vpp.list_ipsets())
+        api.ok("POST", f"/api/ipsets/{sid}/entries", {"prefixes": list(others)})
+
+    start(vpp, add)
+
+    def go_on(api):
+        _assert_silent(api, 30)
+        assert _saved_entries(api) == {"bl": vpp.entries("bl")} == {"bl": sorted((NEW, *others))}
+
+    start(vpp, go_on)
+
+
+def test_the_choice_stays_open_if_the_saved_entries_cannot_be_written(start, monkeypatch):
+    vpp = _open_choice(start)
+    vpp.vppctl_set("bl", *FIVE[:4])
+
+    def fail(*args):
+        raise sqlite3.OperationalError("database or disk is full")
+
+    def act(api):
+        assert _unapplied(api)["error"] == "OperationalError: database or disk is full"
+        api.add_rule(30)
+        assert _saved_entries(api) == {"bl": sorted(FIVE)} and _saved_orders(api) == [10]
+
+    with monkeypatch.context() as broken:
+        broken.setattr(ControlPlaneStore, "replace_ipset_entries", fail)
+        start(vpp, act)
+
+    def go_on(api):
+        _assert_silent(api, 31)
+        assert _saved_entries(api) == {"bl": sorted(FIVE)}
+
+    start(vpp, go_on)
+
+
+def test_a_kill_while_a_start_ends_the_choice_loses_no_saved_entry(start, monkeypatch):
+    vpp = _open_choice(start)
+    vpp.vppctl_set("bl", *FIVE[:4])
+
+    class Killed(BaseException):
+        pass
+
+    def kill(*args):
+        raise Killed
+
+    with monkeypatch.context() as killed, pytest.raises(Killed):
+        killed.setattr(ControlPlaneStore, "replace_ipset_entries", kill)
+        start(vpp, lambda api: None)
+
+    def go_on(api):
+        _assert_silent(api, 30)
+        assert _saved_entries(api) == {"bl": sorted(FIVE)}
+
+    start(vpp, go_on)
 
 
 @pytest.mark.parametrize("option", [(), ("--auto-restore",)])

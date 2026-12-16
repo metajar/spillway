@@ -145,7 +145,13 @@ def find_unapplied(backend: FastACLBackend, store: ControlPlaneStore) -> dict[st
         still_open = bool(store.load_kv(OPEN_CHOICE_KEY))
         missing = backend.missing_from_live(saved, sizes=still_open)
         if still_open and not any(missing.values()):
-            store.delete_kv(OPEN_CHOICE_KEY)
+            with store.transaction():
+                for sdef in saved.get("ipsets", []):
+                    known = {**sdef, "entries": store.list_ipset_entries(str(sdef["name"]).strip())}
+                    if ipset_sizes({"ipsets": [known]}) != ipset_sizes({"ipsets": [sdef]}):
+                        # Else the next change saves what the web UI knows, and the others are lost.
+                        keep_ipset_entries({"ipsets": [sdef]}, store)
+                store.delete_kv(OPEN_CHOICE_KEY)
     except Exception as exc:
         return {"rules": 0, "ipsets": 0, "scrub": 0, "error": f"{type(exc).__name__}: {exc}"}
     return {**missing, "error": None} if any(missing.values()) else None
