@@ -16,7 +16,7 @@ import threading
 import time
 from abc import ABC, abstractmethod
 from collections.abc import Callable, Iterable, Iterator
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
@@ -33,6 +33,8 @@ from .models import (
     RuleStats,
     ValidationError,
     _offsets_cmp,
+    _parse_bool,
+    _parse_int,
     _prefix_cmp,
     rule_precedence_cmp,
 )
@@ -367,20 +369,31 @@ class FastACLBackend(ABC):
 
                 if identities(actual) != identities(self.list_rules()):
                     raise BackendError("Observed rules changed before reconcile")
-            with self.configuration_transaction(ipset_entries_map=ipset_entries_map):
-                return self._apply_state(desired, ipset_entries_map=ipset_entries_map, rejected=rejected)
+            with ExitStack() as stack:
+                return self._apply_state(desired, ipset_entries_map=ipset_entries_map,
+                                         rejected=rejected, transaction=stack)
 
     def _apply_state(
         self, state: dict[str, Any], *, prune: bool = False, force_entries: bool = False,
         ipset_entries_map: dict[str, list[str]] | None = None, rejected: list[dict[str, Any]] | None = None,
-        written_ipsets: dict[int, set[str]] | None = None,
+        written_ipsets: dict[int, set[str]] | None = None, transaction: ExitStack | None = None,
     ) -> dict[str, Any]:
+        if not isinstance(state, dict) or not isinstance(state.get("rules"), list):
+            raise ValidationError("Snapshot requires a rules list")
+        if not isinstance(state.get("ipsets", []), list) or not isinstance(state.get("scrub", {}), dict):
+            raise ValidationError("Snapshot requires an IP set list and scrub object when supplied")
         existing = {s["name"]: s for s in self.list_ipsets()}
         definitions: dict[str, tuple[bool, set[str]]] = {}
         source_names: dict[int, str] = {}
         for sdef in state.get("ipsets", []):
-            name = str(sdef["name"]).strip()
-            is_ip6 = bool(sdef.get("is_ip6", False))
+            if not isinstance(sdef, dict) or not isinstance(sdef.get("name"), str):
+                raise ValidationError("Snapshot IP set requires a name")
+            if not isinstance(sdef.get("entries", []), list):
+                raise ValidationError("Snapshot IP set entries must be a list")
+            name = sdef["name"].strip()
+            if name not in existing:
+                _check_new_ipset_name(name, legacy_name=True)
+            is_ip6 = _parse_bool(sdef.get("is_ip6", False), "is_ip6")
             if not 0 < len(name) < 64 or name in definitions:
                 raise ValidationError(f"Invalid or duplicate IP set name {name!r}")
             if name in existing and bool(existing[name]["is_ip6"]) != is_ip6:
@@ -397,7 +410,7 @@ class FastACLBackend(ABC):
             definitions[name] = (is_ip6, entries)
             sid = sdef.get("set_id")
             if sid is not None:
-                if type(sid) is not int or sid in source_names:
+                if type(sid) is not int or not 0 <= sid < IPSET_NONE or sid in source_names:
                     raise ValidationError(f"Invalid or duplicate snapshot IP set ID {sid!r}")
                 source_names[sid] = name
         if not source_names:
@@ -440,6 +453,15 @@ class FastACLBackend(ABC):
         scrub = dict(state.get("scrub") or {})
         match_fields = ("dst_ipset_id", "src_ipset_id")
         scrub_fields = ("syn_dst_ipset_id", "dns_dst_ipset_id", "udp_knock_dst_ipset_id")
+        for key in ("syn_cookie_enabled", "dns_tc_enabled", "udp_knock_enabled", "tunnel_decap_enabled"):
+            if key in scrub:
+                _parse_bool(scrub[key], key)
+        for key in ("verified_ttl_sec", "udp_knock_window_ms"):
+            if key in scrub:
+                scrub[key] = _parse_int(scrub[key], key, 0, U32_MAX)
+        for key in scrub_fields:
+            if scrub.get(key) not in (None, ""):
+                scrub[key] = _parse_int(scrub[key], key, 0, U32_MAX)
         scrub_errors: list[str] = []
         if rejected is not None:
             features = ("syn_cookie_enabled", "dns_tc_enabled", "udp_knock_enabled")
@@ -460,7 +482,11 @@ class FastACLBackend(ABC):
             if sid not in (None, "", IPSET_NONE) and int(sid) not in source_names:
                 raise ValidationError(f"Snapshot cannot identify IP set #{sid}; re-export with set IDs")
 
-        destination_ids: dict[int, int] = {}
+        # Enter compensation only after validation. Rollback and fenced recovery
+        # call this directly and must never start another transaction.
+        if transaction is not None:
+            transaction.enter_context(self.configuration_transaction(ipset_entries_map=ipset_entries_map))
+        live_ids: dict[str, int] = {}
         for name, (is_ip6, entries) in definitions.items():
             info = existing.get(name)
             untouched = info is not None and written_ipsets is not None and info["set_id"] not in written_ipsets
@@ -481,12 +507,10 @@ class FastACLBackend(ABC):
                     self.ipset_entry_add_del(sid, pfx, is_add=False)
             else:
                 self.replace_ipset_entries(info, entries, [*supplied, *(written_ipsets or {}).get(sid, ())])
-            for source_id, source_name in source_names.items():
-                if source_name == name:
-                    destination_ids[source_id] = sid
+            live_ids[name] = sid
 
         def remap(sid: int | None) -> int | None:
-            return None if sid in (None, "", IPSET_NONE) else destination_ids[int(sid)]
+            return None if sid in (None, "", IPSET_NONE) else live_ids[source_names[int(sid)]]
 
         def rebind(match: MatchSpec) -> MatchSpec:
             return replace(match, **{field: remap(getattr(match, field)) for field in match_fields})
@@ -508,7 +532,8 @@ class FastACLBackend(ABC):
                 originals += [(by_key[(spec.order, spec.match)], error) for spec, error in refused]
             for raw, error in originals:
                 # IP set IDs change across restarts, so a later retry rebinds by name.
-                sets = {f: source_names.get(raw["match"].get(f)) for f in match_fields}
+                match = MatchSpec.from_dict(raw.get("match", {}))
+                sets = {f: source_names.get(getattr(match, f)) for f in match_fields}
                 sets = {f: name for f, name in sets.items() if name is not None}
                 rejected.append({"rule": raw, "ipsets": sets, "error": error, "at": time.time()})
         for field in scrub_fields:
