@@ -179,6 +179,23 @@ at the proxy.
 
 ## Errors and recovery
 
+- `GET /api/health` probes the backend counters. It shares the result for one
+  second and returns `503` if the backend cannot answer or is recovering.
+  A `200` can still include `unfiltered_interfaces` or `saved_state_unapplied`.
+  Alert on both. Before diverting traffic, also check the intended interfaces,
+  rules and BGP sessions. An empty VPP instance can answer the probe.
+- Peer changes build a replacement GoBGP export policy before switching the
+  global assignment. Spillway manages that assignment. Reserve the
+  `fastacl_peer_export` and `fastacl_peer_export_next` policies for its use.
+  If startup cannot install the policy, the UI logs a warning and skips adding
+  saved peers. Check `GET /api/bgp/peers` and reapply affected peers once
+  GoBGP is available. Check `live_synced` and `live_error` on writes.
+- Send `target_peer_ids` as a list. An empty list or an omitted selection
+  announces to all peers. A scoped announcement requires an active export
+  policy covering every selected ID. To move or disable a live peer, the
+  daemon must confirm removal of the old neighbor. A failed removal leaves
+  the saved address available for a retry.
+
 - Invalid input is refused with `400`: unknown rule fields, strings in place of
   booleans, values out of range, IPv4 and IPv6 prefixes in one rule, and negation
   of a field the rule does not match on.

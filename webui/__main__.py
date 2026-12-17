@@ -407,8 +407,14 @@ def main(argv: list[str] | None = None) -> int:
             router_id=args.gobgp_router_id,
         )
 
-    # Best-effort sync of saved BGP neighbors & per-peer export policy into GoBGP on startup
+    # Do not start new sessions before their export restrictions are in place.
     saved_peers = store.list_bgp_peers()
+    if saved_peers:
+        try:
+            gobgp.sync_peer_export_policy(saved_peers)
+        except GoBGPError:
+            print("WARNING: GoBGP export policy sync failed. Skipping saved peers.", file=sys.stderr)
+            saved_peers = []
     for peer in saved_peers:
         if peer.get("enabled") and peer.get("neighbor_address"):
             try:
@@ -420,12 +426,7 @@ def main(argv: list[str] | None = None) -> int:
                     ebgp_multihop_ttl=peer["ebgp_multihop_ttl"],
                 )
             except GoBGPError:
-                pass
-    if saved_peers:
-        try:
-            gobgp.sync_peer_export_policy(saved_peers)
-        except GoBGPError:
-            pass
+                print(f"WARNING: GoBGP could not add saved peer #{peer['id']}", file=sys.stderr)
 
     server = FastACLWebServer(
         (args.host, args.port),

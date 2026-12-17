@@ -615,7 +615,69 @@ def test_gobgp_failures_do_not_block_local_changes(client, monkeypatch):
     assert (status, body["flowspec_withdrawn"]) == (200, False)
     listed = client.request("GET", "/api/bgp/peers")[1]["peers"]
     assert next(p for p in listed if p["id"] == peer["id"])["session_state"] == "OFFLINE"
-    assert client.request("DELETE", f"/api/bgp/peers/{peer['id']}", None)[0] == 200
+    status, deleted = client.request("DELETE", f"/api/bgp/peers/{peer['id']}", None)
+    assert status == 200
+    assert "neighbor removal failed" in deleted["live_error"]
+    assert "policy sync failed" in deleted["live_error"]
     assert store_peer(client, peer["id"]) is None
     monkeypatch.undo()
     gobgp.withdraw_flowspec({"match": {"destination": "198.51.100.128/25"}, "action": {"rate-limit": 0}})
+
+
+def test_peer_move_and_disable_remove_previous_neighbor(client):
+    gobgp = client.server.gobgp
+    path = "/api/bgp/peers"
+    peer = {"name": "move", "neighbor_address": "192.0.2.21"}
+    assert client.request("POST", path, peer)[0] == 201
+    peer["neighbor_address"] = "192.0.2.22"
+    assert client.request("POST", path, peer)[0] == 201
+
+    def addresses():
+        return {n["neighbor_address"] for n in gobgp.list_neighbors()}
+
+    assert "192.0.2.21" not in addresses()
+    assert "192.0.2.22" in addresses()
+    assert client.request("POST", path, {**peer, "enabled": False})[0] == 201
+    assert "192.0.2.22" not in addresses()
+
+
+def test_peer_disable_failure_keeps_previous_address(client, monkeypatch):
+    def fail(addr):
+        raise GoBGPError("daemon down")
+
+    peer = {"name": "retry", "neighbor_address": "192.0.2.23"}
+    path = "/api/bgp/peers"
+    pid = client.request("POST", path, peer)[1]["peer"]["id"]
+    monkeypatch.setattr(client.server.gobgp, "delete_neighbor", fail)
+    assert client.request("POST", path, {**peer, "enabled": False})[0] == 502
+    assert store_peer(client, pid)["enabled"]
+
+
+def test_policy_failure_prevents_opening_new_session(client, monkeypatch):
+    def fail(peers):
+        raise GoBGPError("cannot install export policy")
+
+    gobgp = client.server.gobgp
+    monkeypatch.setattr(gobgp, "sync_peer_export_policy", fail)
+    peer = {"name": "unprotected", "neighbor_address": "192.0.2.24"}
+    status, result = client.request("POST", "/api/bgp/peers", peer)
+    assert status == 201 and not result["live_synced"] and result["live_error"]
+    assert "192.0.2.24" not in {n["neighbor_address"] for n in gobgp.list_neighbors()}
+
+
+def test_duplicate_neighbor_does_not_replace_another_peer(client):
+    path = "/api/bgp/peers"
+    peer = {"name": "original", "neighbor_address": "192.0.2.25"}
+    assert client.request("POST", path, peer)[0] == 201
+    assert client.request("POST", path, {**peer, "name": "duplicate"})[0] == 400
+    assert not any(p["name"] == "duplicate" for p in client.server.store.list_bgp_peers())
+
+
+def test_deleting_disabled_peer_preserves_active_neighbor(client):
+    path = "/api/bgp/peers"
+    address = "192.0.2.26"
+    assert client.request("POST", path, {"name": "active", "neighbor_address": address})[0] == 201
+    status, saved = client.request("POST", path, {"name": "draft", "neighbor_address": address, "enabled": False})
+    assert status == 201
+    assert client.request("DELETE", f"{path}/{saved['peer']['id']}", None)[0] == 200
+    assert address in {n["neighbor_address"] for n in client.server.gobgp.list_neighbors()}

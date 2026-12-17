@@ -104,6 +104,11 @@ FLOWSPEC_V4 = json.loads(os.environ["FAKE_GOBGP_FLOWSPEC_V4"])
 
 if args == ["global"]:
     print(json.dumps({"asn": 65001, "router_id": "192.0.2.1", "listen_port": -1}))
+elif args == ["global", "policy", "export"]:
+    print(json.dumps({"policies": [{"name": "fastacl_peer_export_next", "statements": [
+        {"name": "fastacl_allow_1_next"}, {"name": "fastacl_allow_3_next"},
+        {"name": "fastacl_block_scoped_next", "actions": {"route_action": 2}},
+    ]}]}))
 elif args == ["neighbor"]:
     print(json.dumps(NEIGHBORS))
 elif args == ["global", "rib", "-a", "ipv4"]:
@@ -315,9 +320,11 @@ def test_managed_gobgpd_lifecycle(fake_gobgp, tmp_path, monkeypatch):
     # A second start while running is a no-op (same process object).
     client.start_managed()
     assert client._proc is proc
+    stderr = proc.stderr
 
     client.close()
     assert proc.poll() is not None  # terminated
+    assert stderr.closed
     assert client._proc is None and client._tmpdir is None
     # close() with nothing to clean up must not raise.
     client.close()
@@ -344,6 +351,7 @@ def test_managed_gobgpd_api_timeout_is_reported(fake_gobgp, tmp_path, monkeypatc
     with pytest.raises(GoBGPError, match="Timed out waiting for managed gobgpd"):
         client.start_managed()
     assert time.monotonic() - started >= 3.0
+    assert client._proc is None and client._tmpdir is None
     client.close()
 
 

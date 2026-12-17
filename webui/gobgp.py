@@ -423,29 +423,35 @@ class GoBGPClient:
         with self._lock:
             if self._proc is not None and self._proc.poll() is None:
                 return
-            self._tmpdir = Path(tempfile.mkdtemp(prefix="fastacl-gobgp-"))
-            cfg_path = self._tmpdir / "gobgpd.toml"
-            cfg_path.write_text(
-                f'[global.config]\n  as = {self.local_asn}\n  router-id = "{self.router_id}"\n  port = {self.listen_port}\n',
-                encoding="utf-8",
-            )
-            self._proc = subprocess.Popen(
-                [self.gobgpd_bin, "-f", str(cfg_path), "--api-hosts", f"{self.host}:{self.port}"],
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.PIPE,
-            )
-            # Wait up to 3s for gRPC API to respond
-            deadline = time.monotonic() + 3.0
-            while time.monotonic() < deadline:
-                if self._proc.poll() is not None:
-                    err = (self._proc.stderr.read() if self._proc.stderr else b"").decode("utf-8", errors="replace")
-                    raise GoBGPError(f"Managed gobgpd exited early: {err.strip()}")
-                try:
-                    self._run(["global"], parse_json=True)
-                    return
-                except Exception:
-                    time.sleep(0.1)
-            raise GoBGPError(f"Timed out waiting for managed gobgpd on {self.host}:{self.port}")
+            self.close()
+            try:
+                self._tmpdir = Path(tempfile.mkdtemp(prefix="fastacl-gobgp-"))
+                cfg_path = self._tmpdir / "gobgpd.toml"
+                cfg_path.write_text(
+                    f'[global.config]\n  as = {self.local_asn}\n  router-id = "{self.router_id}"\n  port = {self.listen_port}\n',
+                    encoding="utf-8",
+                )
+                self._proc = subprocess.Popen(
+                    [self.gobgpd_bin, "-f", str(cfg_path), "--api-hosts", f"{self.host}:{self.port}"],
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.PIPE,
+                )
+                # Wait up to 3s for gRPC API to respond
+                deadline = time.monotonic() + 3.0
+                while time.monotonic() < deadline:
+                    if self._proc.poll() is not None:
+                        err = (self._proc.stderr.read() if self._proc.stderr else b"").decode("utf-8", errors="replace")
+                        raise GoBGPError(f"Managed gobgpd exited early: {err.strip()}")
+                    try:
+                        self._run(["global"], parse_json=True, timeout=max(0.01, deadline - time.monotonic()))
+                        return
+                    except Exception:
+                        time.sleep(0.1)
+                raise GoBGPError(f"Timed out waiting for managed gobgpd on {self.host}:{self.port}")
+            except BaseException:
+                # A failed constructor gives the caller no client to close.
+                self.close()
+                raise
 
     def close(self) -> None:
         with self._lock:
@@ -453,11 +459,12 @@ class GoBGPClient:
                 try:
                     self._proc.terminate()
                     self._proc.wait(timeout=3)
-                except Exception:
-                    try:
-                        self._proc.kill()
-                    except Exception:
-                        pass
+                except subprocess.TimeoutExpired:
+                    self._proc.kill()
+                    self._proc.wait()
+                finally:
+                    if self._proc.stderr is not None:
+                        self._proc.stderr.close()
                 self._proc = None
             if self._tmpdir is not None:
                 shutil.rmtree(self._tmpdir, ignore_errors=True)
@@ -569,35 +576,66 @@ class GoBGPClient:
         addr = str(_address(neighbor_address, "neighbor_address"))
         self._run(["neighbor", "del", addr])
 
+    def _export_policies(self) -> list[dict[str, Any]]:
+        current = self._run(["global", "policy", "export"], parse_json=True) or {}
+        return current.get("policies", [])
+
+    def _require_scope(self, ids: list[int]) -> None:
+        if not ids:
+            return
+        # After a daemon restart the RIB may accept announcements before
+        # export policy has been restored. Communities alone do not restrict export.
+        policies = self._export_policies()
+        if len(policies) == 1:
+            policy = policies[0]
+            suffix = "_next" if policy.get("name") == "fastacl_peer_export_next" else ""
+            statements = policy.get("statements", [])
+            if policy.get("name") == "fastacl_peer_export" + suffix and statements:
+                deny = statements[-1]
+                allowed = {s["name"] for s in statements[:-1]}
+                if (deny.get("name") == "fastacl_block_scoped" + suffix
+                        and deny.get("actions", {}).get("route_action") == 2
+                        and all(f"fastacl_allow_{pid}{suffix}" in allowed for pid in ids)):
+                    return
+        raise GoBGPError("GoBGP export policy does not cover the selected peers")
+
     def sync_peer_export_policy(self, peers: list[dict[str, Any]]) -> None:
         """Install/refresh GoBGP global export policy enforcing per-peer scoped announcements (64999:<peer_id>)."""
         with self._lock:
+            # Build in the inactive slot. Removing the live assignment first
+            # would allow scoped routes to reach every peer on a failed refresh.
+            active = {p["name"] for p in self._export_policies()}
+            suffix = "_next" if "fastacl_peer_export" in active else ""
+            policy = "fastacl_peer_export" + suffix
+            if policy in active:
+                raise GoBGPError("Both Spillway export policies are active")
+            block = "fastacl_block_scoped" + suffix
+            scoped = "fastacl_cs_scoped" + suffix
             for cmd in (
-                ["global", "policy", "export", "del", "fastacl_peer_export"],
-                ["policy", "del", "fastacl_peer_export"],
-                ["policy", "statement", "del", "fastacl_block_scoped"],
-                ["policy", "community", "del", "fastacl_cs_scoped"],
+                ["policy", "del", policy],
+                ["policy", "statement", "del", block],
+                ["policy", "community", "del", scoped],
             ):
                 try:
                     self._run(cmd)
                 except GoBGPError:
                     pass
 
-            self._run(["policy", "community", "add", "fastacl_cs_scoped", PEER_SCOPE_SENTINEL])
-            self._run(["policy", "statement", "add", "fastacl_block_scoped"])
+            self._run(["policy", "community", "add", scoped, PEER_SCOPE_SENTINEL])
+            self._run(["policy", "statement", "add", block])
             self._run(
                 [
                     "policy",
                     "statement",
-                    "fastacl_block_scoped",
+                    block,
                     "add",
                     "condition",
                     "community",
-                    "fastacl_cs_scoped",
+                    scoped,
                     "any",
                 ]
             )
-            self._run(["policy", "statement", "fastacl_block_scoped", "add", "action", "reject"])
+            self._run(["policy", "statement", block, "add", "action", "reject"])
 
             stmt_names: list[str] = []
             for p in peers:
@@ -608,9 +646,9 @@ class GoBGPClient:
                     addr = str(_address(p.get("neighbor_address"), "neighbor_address"))
                 except ValidationError:
                     continue
-                ns = f"fastacl_ns_{pid}"
-                cs = f"fastacl_cs_{pid}"
-                st = f"fastacl_allow_{pid}"
+                ns = f"fastacl_ns_{pid}{suffix}"
+                cs = f"fastacl_cs_{pid}{suffix}"
+                st = f"fastacl_allow_{pid}{suffix}"
                 for cmd in (
                     ["policy", "statement", "del", st],
                     ["policy", "neighbor", "del", ns],
@@ -628,9 +666,9 @@ class GoBGPClient:
                 self._run(["policy", "statement", st, "add", "action", "accept"])
                 stmt_names.append(st)
 
-            stmt_names.append("fastacl_block_scoped")
-            self._run(["policy", "add", "fastacl_peer_export", *stmt_names])
-            self._run(["global", "policy", "export", "set", "fastacl_peer_export", "default", "accept"])
+            stmt_names.append(block)
+            self._run(["policy", "add", policy, *stmt_names])
+            self._run(["global", "policy", "export", "set", policy, "default", "accept"])
 
     def list_unicast_rib(self) -> list[dict[str, Any]]:
         out: list[dict[str, Any]] = []
@@ -676,6 +714,7 @@ class GoBGPClient:
     ) -> dict[str, Any]:
         cidr, afi, nh, community, all_comms, ids = _unicast_parameters(prefix, nexthop, community, target_peer_ids)
         args = ["global", "rib", "-a", afi, "add", cidr, "nexthop", nh]
+        self._require_scope(ids)
         all_comms.extend(_scope_communities_for_peers(ids))
         if all_comms:
             args.extend(["community", ",".join(all_comms)])
@@ -729,6 +768,7 @@ class GoBGPClient:
     ) -> dict[str, Any]:
         afi, tokens = build_gobgp_flowspec_args(spec)
         t_ids = normalize_peer_ids(target_peer_ids if target_peer_ids is not None else spec.get("target_peer_ids"))
+        self._require_scope(t_ids)
         scope_comms = _scope_communities_for_peers(t_ids)
         extra: list[str] = []
         if scope_comms:

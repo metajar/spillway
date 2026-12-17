@@ -8,6 +8,9 @@ import json
 import os
 import shutil
 import socket
+import subprocess
+import time
+from contextlib import ExitStack
 import sys
 import urllib.error
 import urllib.request
@@ -21,7 +24,7 @@ if str(REPO_ROOT) not in sys.path:
 
 from webui.auth import AuthManager
 from webui.backend import MockBackend
-from webui.gobgp import GoBGPClient
+from webui.gobgp import GoBGPClient, GoBGPError
 from webui.server import FastACLWebServer
 
 
@@ -364,3 +367,110 @@ def test_live_gobgp_per_peer_scoped_flowspec_and_unicast_export_policy(live_gobg
     assert backend.list_rules() == []
     assert gobgp.list_flowspec_rib() == []
 
+
+
+def test_export_policy_survives_failed_refresh(live_gobgp_server, monkeypatch):
+    _, _, gobgp, _ = live_gobgp_server
+    peers = [{"id": 1, "neighbor_address": "192.0.2.2"}]
+    run = gobgp._run
+
+    def active():
+        return run(["global", "policy", "export"], parse_json=True)
+
+    def interrupt(args, **kwargs):
+        if args[:2] == ["policy", "add"]:
+            raise GoBGPError("interrupted refresh")
+        return run(args, **kwargs)
+
+    gobgp.sync_peer_export_policy(peers)
+    original = active()
+    assert original["policies"]
+    with monkeypatch.context() as patch:
+        patch.setattr(gobgp, "_run", interrupt)
+        with pytest.raises(GoBGPError, match="interrupted"):
+            gobgp.sync_peer_export_policy([])
+    assert active() == original
+    gobgp.sync_peer_export_policy([])
+    assert len(active()["policies"][0]["statements"]) == 1
+    gobgp.sync_peer_export_policy(peers)
+    assert active() == original
+
+
+def test_scoped_routes_require_active_export_policy(live_gobgp_server):
+    _, _, gobgp, _ = live_gobgp_server
+    with pytest.raises(GoBGPError, match="export policy"):
+        gobgp.announce_prefix("192.0.2.0/24", nexthop="192.0.2.1", target_peer_ids=[2])
+    gobgp.sync_peer_export_policy([{"id": 1, "neighbor_address": "192.0.2.2"}])
+    with pytest.raises(GoBGPError, match="export policy"):
+        gobgp.announce_flowspec({"match": {"destination-port": 53}, "action": "drop"}, target_peer_ids=[2])
+    assert gobgp.list_unicast_rib() == []
+    assert gobgp.list_flowspec_rib() == []
+
+
+def test_only_selected_receivers_learn_scoped_routes(tmp_path):
+    """Check the actual receiving RIBs across both export policy slots."""
+    def wait_for(predicate):
+        deadline = time.monotonic() + 15
+        while time.monotonic() < deadline:
+            if predicate():
+                return
+            time.sleep(0.1)
+        pytest.fail("Timed out waiting for loopback BGP convergence")
+
+    with ExitStack() as stack:
+        port = _free_port()
+        routers = []
+        for n in (1, 2, 3):
+            router = GoBGPClient(port=_free_port())
+            routers.append(router)
+            config = tmp_path / f"router-{n}.toml"
+            # Only the sender listens for BGP. Receivers connect from distinct loopback addresses.
+            text = f"""[global.config]
+  as = {65000 + n}
+  router-id = "192.0.2.{n}"
+  port = {port if n == 1 else -1}
+  local-address-list = ["127.0.0.{n}"]
+"""
+            for remote in ([2, 3] if n == 1 else [1]):
+                text += f"""[[neighbors]]
+  [neighbors.config]
+    neighbor-address = "127.0.0.{remote}"
+    peer-as = {65000 + remote}
+  [neighbors.transport.config]
+    local-address = "127.0.0.{n}"
+    remote-port = {port}
+    passive-mode = {'true' if n == 1 else 'false'}
+  [neighbors.timers.config]
+    connect-retry = 1
+"""
+            config.write_text(text)
+            proc = stack.enter_context(subprocess.Popen(
+                [router.gobgpd_bin, "-f", str(config), "--api-hosts", f"127.0.0.1:{router.port}"]
+            ))
+            stack.callback(proc.kill)
+
+        sender, first, second = routers
+
+        def established():
+            try:
+                neighbors = sender.list_neighbors()
+            except GoBGPError:
+                return False
+            return len(neighbors) == 2 and all(n["session_state"] == "ESTABLISHED" for n in neighbors)
+
+        wait_for(established)
+        peers = [{"id": i, "neighbor_address": f"127.0.0.{i}"} for i in (2, 3)]
+        for i in range(3):
+            sender.sync_peer_export_policy(peers)
+            sender.announce_prefix(f"198.51.{100+i}.0/24", nexthop="192.0.2.1", target_peer_ids=[2 + i % 2])
+
+        # A final unscoped announcement must arrive on both sessions.
+        marker = "203.0.113.0/24"
+        sender.announce_prefix(marker, nexthop="192.0.2.1")
+
+        def prefixes(router):
+            return {r["prefix"] for r in router.list_unicast_rib()}
+
+        wait_for(lambda: marker in prefixes(first) and marker in prefixes(second))
+        assert prefixes(first) == {marker, "198.51.100.0/24", "198.51.102.0/24"}
+        assert prefixes(second) == {marker, "198.51.101.0/24"}

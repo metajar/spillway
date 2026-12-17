@@ -25,7 +25,7 @@ if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
 from webui.auth import AuthManager, hash_password, verify_password
-from webui.backend import MockBackend
+from webui.backend import BackendError, MockBackend
 from webui.models import (
     MatchSpec,
     RuleSpec,
@@ -964,3 +964,14 @@ def test_flowspec_withdraw_removes_local_rule(webui_server, dst_port):
     assert withdrawn["removed_local_rules"] == [index]
     assert backend.list_rules() == []
     assert server.store.list_flowspec_links() == {}
+
+
+def test_health_reports_unreachable_backend(webui_server, monkeypatch):
+    base_url, backend, _ = webui_server
+
+    def unavailable():
+        raise BackendError("private socket path")
+
+    monkeypatch.setattr(backend, "get_counters", unavailable)
+    status, body, _ = HttpClient(base_url).request("GET", "/api/health")
+    assert (status, body) == (503, {"ok": False})

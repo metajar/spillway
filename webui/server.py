@@ -578,6 +578,9 @@ class FastACLWebServer(ThreadingHTTPServer):
         self._connection_count = 0
         self._login_lock = threading.Lock()
         self._recovery_lock = threading.Lock()
+        self._health_lock = threading.Lock()
+        self._health_until = 0.0
+        self._health_ok = False
         self._recovering = False
         self._recovery_delay = 0.0
         self._recovery_not_before = 0.0
@@ -1160,6 +1163,24 @@ class FastACLWebServer(ThreadingHTTPServer):
                 self._last_recovery_error = f"{type(exc).__name__}: {exc}"
                 raise
 
+    def backend_healthy(self) -> bool:
+        # Coalesce public probes so parallel requests cannot flood the VPP API.
+        with self._health_lock:
+            if self._recovering:
+                return False
+            if time.monotonic() >= self._health_until:
+                try:
+                    self.backend.get_counters()
+                except RecoveryRequiredError:
+                    self._health_ok = False
+                    self.start_recovery()
+                except BackendError:
+                    self._health_ok = False
+                else:
+                    self._health_ok = True
+                self._health_until = time.monotonic() + 1
+            return self._health_ok
+
     def start_recovery(self) -> None:
         """Trigger one out-of-band recovery; concurrent triggers coalesce into it.
 
@@ -1640,6 +1661,9 @@ class FastACLRequestHandler(BaseHTTPRequestHandler):
 
             # Public API endpoints
             if method == "GET" and path == "/api/health":
+                if not self.server.backend_healthy():
+                    self._send_json(HTTPStatus.SERVICE_UNAVAILABLE, {"ok": False})
+                    return
                 # Still 200: a restart of the container would not bring the interface back,
                 # nor apply the saved state. Without a login only the number is told, not the names.
                 unfiltered = sum(i["enable"] for i in self.server.pending_node_state()["interfaces"])
@@ -2847,9 +2871,29 @@ class FastACLRequestHandler(BaseHTTPRequestHandler):
             body = dict(body)
             body["neighbor_address"] = addr
 
-            peer = store.upsert_bgp_peer(body)
+            with store.transaction():
+                peers = store.list_bgp_peers()
+                peer = store.upsert_bgp_peer(body)
+                previous = next((p for p in peers if p["id"] == peer["id"]), None)
+                if peer["enabled"] and any(
+                    p["enabled"] and p["id"] != peer["id"] and p["neighbor_address"] == addr for p in peers
+                ):
+                    raise ValidationError("Another enabled peer already uses this neighbor address")
+                retiring = previous and previous["enabled"] and (
+                    not peer["enabled"] or previous["neighbor_address"] != addr
+                )
+                if retiring:
+                    # Keep the old address for a retry if the daemon cannot confirm removal.
+                    old = previous["neighbor_address"]
+                    if any(n["neighbor_address"] == old for n in gobgp.list_neighbors()):
+                        gobgp.delete_neighbor(old)
             live_synced = False
             live_error: str | None = None
+            if retiring and not peer["enabled"]:
+                try:
+                    gobgp.sync_peer_export_policy(store.list_bgp_peers())
+                except GoBGPError:
+                    live_error = "GoBGP export policy sync failed"
             if peer["enabled"]:
                 try:
                     # Replace existing neighbor in gobgpd if updating
@@ -2857,6 +2901,7 @@ class FastACLRequestHandler(BaseHTTPRequestHandler):
                         gobgp.delete_neighbor(addr)
                     except GoBGPError:
                         pass
+                    gobgp.sync_peer_export_policy(store.list_bgp_peers())
                     gobgp.add_neighbor(
                         addr,
                         peer["peer_asn"],
@@ -2864,7 +2909,6 @@ class FastACLRequestHandler(BaseHTTPRequestHandler):
                         families=peer["families"],
                         ebgp_multihop_ttl=peer["ebgp_multihop_ttl"],
                     )
-                    gobgp.sync_peer_export_policy(store.list_bgp_peers())
                     live_synced = True
                 except GoBGPError:
                     live_error = "GoBGP peer sync failed"
@@ -2893,18 +2937,23 @@ class FastACLRequestHandler(BaseHTTPRequestHandler):
             for prefix in existing.get("announced_prefixes") or []:
                 if prefix not in shared:
                     gobgp.withdraw_prefix(prefix)
-            if existing.get("neighbor_address"):
+            live_errors = []
+            if existing["enabled"] and existing.get("neighbor_address"):
                 try:
                     gobgp.delete_neighbor(existing["neighbor_address"])
                 except GoBGPError:
-                    pass
+                    live_errors.append("GoBGP neighbor removal failed")
             store.delete_bgp_peer(pid)
             try:
                 gobgp.sync_peer_export_policy(store.list_bgp_peers())
             except GoBGPError:
-                pass
-            self._audit(principal, "bgp.peer_delete", existing["name"])
-            self._send_json(HTTPStatus.OK, {"deleted": pid})
+                live_errors.append("GoBGP export policy sync failed")
+            result = {"deleted": pid}
+            if live_errors:
+                _LOG.warning("Peer #%d deleted locally: %s", pid, ", ".join(live_errors))
+                result["live_error"] = ", ".join(live_errors)
+            self._audit(principal, "bgp.peer_delete", existing["name"], result)
+            self._send_json(HTTPStatus.OK, result)
             return
 
         if method == "POST" and path == "/api/bgp/divert":
@@ -2932,7 +2981,7 @@ class FastACLRequestHandler(BaseHTTPRequestHandler):
                 comm = str(body.get("community") if body.get("community") is not None else (peer["community"] if peer else "65001:666")).strip()
                 raw_targets = body.get("target_peer_ids")
                 target_peer_ids: list[int] | None = (
-                    normalize_peer_ids(raw_targets) if isinstance(raw_targets, list) else None
+                    normalize_peer_ids(raw_targets) if raw_targets is not None else None
                 )
 
                 if action == "announce":
@@ -2968,7 +3017,7 @@ class FastACLRequestHandler(BaseHTTPRequestHandler):
                 raise ValidationError("Expected FlowSpec JSON object")
             raw_targets = body.get("target_peer_ids")
             target_peer_ids: list[int] | None = (
-                normalize_peer_ids(raw_targets) if isinstance(raw_targets, list) else None
+                normalize_peer_ids(raw_targets) if raw_targets is not None else None
             )
             with self.server.mutation_lock:
                 self.server._flush_desired_state()

@@ -508,6 +508,7 @@ def test_vpp_connect_does_not_retry_permanent_errors(monkeypatch):
         {"prefix": "203.0.113.0/24", "peer_id": "abc"},
         {"prefix": "203.0.113.0/24", "peer_id": 70000},
         {"prefix": "203.0.113.0/24", "target_peer_ids": [None]},
+        {"prefix": "203.0.113.0/24", "target_peer_ids": "3"},
         {"prefix": "203.0.113.0/24", "target_peer_ids": ["x"]},
         {"prefix": "203.0.113.0/24", "target_peer_ids": [0, 5]},
     ],
@@ -541,7 +542,7 @@ VALID_FLOWSPEC = {
 
 @pytest.mark.parametrize(
     "targets",
-    [["x"], [None], [0]],
+    [["x"], [None], [0], "3"],
 )
 def test_flowspec_announce_rejects_non_numeric_peer_ids(recovery_server, targets):
     base_url, backend, server, store = recovery_server
@@ -744,3 +745,12 @@ def test_startup_restore_leaves_backend_fenced_on_transport_failure(tmp_path, ca
     finally:
         backend.close()
         store.close()
+
+
+def test_health_probe_triggers_recovery_without_operator_request(recovery_server):
+    base_url, backend, _, _ = recovery_server
+    client = HttpClient(base_url)
+    backend.fenced = True
+    assert client.request("GET", "/api/health")[:2] == (503, {"ok": False})
+    _wait_until(lambda: client.request("GET", "/api/health")[0] == 200)
+    assert backend.reconnects == 1
