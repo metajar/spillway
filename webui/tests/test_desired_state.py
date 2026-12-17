@@ -401,6 +401,20 @@ def test_engine_toggles_survive_recovery(api):
     assert api.assert_survives_recovery()["engine"] == (False, True)
 
 
+def test_a_recovery_that_cannot_write_the_entries_brings_the_toggles_back(api, monkeypatch):
+    api.add_ipset()
+    off = next(i for i in api.backend.list_interfaces() if not i["fastacl_enabled"])["name"]
+    api.ok("POST", f"/api/interfaces/{api.backend.interface_filters()[off][0]}", {"enable": True})
+    api.ok("POST", "/api/engine/psample", {"enable": True})
+    api.ok("POST", "/api/engine/rule-stats", {"enable": False})
+    monkeypatch.setattr(api.store, "replace_ipset_entries", fail(DISK_FULL))
+    with pytest.raises(sqlite3.OperationalError):
+        api.restart_and_recover()
+    assert api.backend.interface_filters()[off][1] is True
+    engine = api.backend.get_engine_status()
+    assert (engine["psample_enabled"], engine["rule_stats_enabled"]) == (True, False)
+
+
 def test_node_state_skips_missing_interface(api):
     api.ok("POST", "/api/interfaces/1", {"enable": False})
     saved = api.store.load_kv("node_state")

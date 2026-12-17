@@ -1144,14 +1144,15 @@ class FastACLWebServer(ThreadingHTTPServer):
                     # Saved before anything persists the live state without these rules.
                     quarantine_rules(self.store, rejected)
                     relink_rules(self.backend, self.store, policers)
+                # Before the entries: if the store refuses those, the interfaces are filtered already.
+                self.keep_node_state(apply_node_state(self.backend, self.store, state=self._node_state()))
+                if self._node_state_dirty:
+                    self._save_node_state()
                 if from_store:
                     if desired and not error:
                         # VPP has these entries now. The store can have others, of changes that were not saved.
                         keep_ipset_entries(desired, self.store)
                     self._unapplied_state = None  # applied, or kept as unreadable
-                self.keep_node_state(apply_node_state(self.backend, self.store, state=self._node_state()))
-                if self._node_state_dirty:
-                    self._save_node_state()
                 if not error:
                     retry_quarantine(self.backend, self.store, self.persist_desired_state)
                     self.persist_desired_state()
