@@ -308,18 +308,29 @@ dpdk { no-pci }</pre>
         </div>
 
         <p>Use <code>add-path</code>, not <code>path</code>: <code>path</code> replaces VPP's own plugin directory, which hides all other plugins. Without <code>dpdk_plugin.so</code>, VPP does not start with a <code>dpdk { }</code> stanza.</p>
-        <p>Also remove the <code>api-trace { on }</code> stanza that the stock <code>startup.conf</code> ships with: VPP keeps a copy of every binary API message in the main heap, and rule batches eventually exhaust it.</p>
-
-        <p>Then start VPP:</p>
+        <p>Then run the commands below from the Spillway repo root. They finish the configuration and start VPP:</p>
+        <ul>
+          <li><strong>Replace <code>/path/to/spillway</code></strong> with the directory you built in. VPP loads the plugin from there at every start, so keep that directory.</li>
+          <li>Remove the <code>api-trace { on }</code> stanza that the stock <code>startup.conf</code> ships with: VPP keeps a copy of every binary API message in the main heap, and rule batches eventually exhaust it.</li>
+          <li>Create <code>/var/log/vpp</code>, which the VPP package does not. Without it VPP runs but writes no log file.</li>
+        </ul>
 
         <div class="code-frame">
           <div class="code-frame-head">
             <span>Shell: Start VPP with Your Configuration</span>
             <button type="button" class="copy-btn" data-copy="#cmd-start-vpp">Copy</button>
           </div>
-          <pre id="cmd-start-vpp">sudo systemctl unmask vpp
-sudo systemctl enable --now vpp</pre>
+          <pre id="cmd-start-vpp">sudo sed -i "s|/path/to/spillway|$PWD|" /etc/vpp/startup.conf
+sudo sed -i '/^api-trace[[:space:]]*{/,/^}/d' /etc/vpp/startup.conf
+sudo mkdir -p /var/log/vpp
+
+sudo systemctl unmask vpp
+sudo systemctl enable --now vpp
+sleep 10
+sudo vppctl show plugins | grep fastacl</pre>
         </div>
+
+        <p>The last command prints a line with <code>fastacl_plugin.so</code>. If VPP failed instead and <code>journalctl -u vpp</code> says <code>unknown input `fastacl ...'</code>, it did not find the plugin: check that the <code>add-path</code> directory in <code>/etc/vpp/startup.conf</code> contains <code>fastacl_plugin.so</code>, then run <code>sudo systemctl reset-failed vpp</code> and <code>sudo systemctl start vpp</code>.</p>
 
         <h3 id="attach-nic">Give VPP its network interfaces</h3>
         <p>VPP takes a NIC over from Linux through DPDK. The steps below are for NICs that DPDK drives through VFIO, such as Intel's. NVIDIA ConnectX NICs stay on their <code>mlx5_core</code> kernel driver: skip the <code>vfio-pci</code> lines for them. Find the PCI address with <code>lspci</code>, set the interface down (VPP skips one that is up), load the VFIO driver, and replace <code>dpdk { no-pci }</code> in <code>startup.conf</code> with a stanza that names the NIC:</p>

@@ -80,6 +80,9 @@ plugins {
 dpdk { no-pci }
 ```
 
+Replace `/path/to/build` with your build directory. If VPP does not find the plugin
+there, it rejects a `fastacl { }` stanza with ``unknown input `fastacl ...'`` and exits.
+
 **Never start VPP with the DPDK plugin and without a `dpdk` stanza: it then takes
 every NIC of the host that is down away from Linux.** `no-pci` leaves all NICs alone.
 To use NICs, replace it with a stanza that names them, as in [Tuning](#tuning).
