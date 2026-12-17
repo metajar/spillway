@@ -133,9 +133,11 @@ class Supervisor:
                     attempt = None
                 time.sleep(0.1)
         finally:
-            if attempt is not None and attempt.poll() is None:
-                attempt.kill()
-                attempt.wait()
+            if attempt is not None:
+                if attempt.poll() is None:
+                    attempt.kill()
+                    attempt.wait()
+                attempt.stderr.close()
         raise StartupError(f"{name} did not become ready within {seconds}s ({reason}).")
 
     def close(self):

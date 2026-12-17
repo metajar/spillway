@@ -67,11 +67,15 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v5
+      - name: Check supervisor timeouts and signals
+        run: python3 -m unittest docker.test_supervisor
       - name: Build deployment images
         run: |
           docker build -t spillway-allinone:ci .
           docker build -t spillway-webui:ci -f webui/Dockerfile .
       - name: Verify image startup, health, auth and supervision
         run: bash docker/smoke-test.sh spillway-allinone:ci spillway-webui:ci
+      - name: Verify recovery after a hard stop
+        run: bash docker/test-isolated-restart.sh spillway-allinone:ci
       - name: Validate Compose configuration
         run: FASTACL_GOBGP_LISTEN_PORT=1179 docker compose config --quiet
