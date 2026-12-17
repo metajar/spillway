@@ -33,7 +33,8 @@ class _SilentHandler(http.server.BaseHTTPRequestHandler):
 def _serve(handler_cls):
     srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler_cls)
     srv.daemon_threads = True
-    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    # Truncation tests start a server per byte. Avoid half a second per shutdown.
+    threading.Thread(target=srv.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True).start()
     try:
         yield srv
     finally:
