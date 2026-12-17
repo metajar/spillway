@@ -72,7 +72,11 @@ RUN sed -i '/^api-trace[[:space:]]*{/,/^}/d' /etc/vpp/startup.conf \
     && ! grep -Eq '^[[:space:]]*api-trace' /etc/vpp/startup.conf
 
 COPY --from=builder /build/lib/vpp_plugins/fastacl_plugin.so /opt/fastacl/lib/vpp_plugins/fastacl_plugin.so
-COPY --from=builder /build/src/plugins/fastacl/fastacl.api.json /usr/share/vpp/api/plugins/fastacl.api.json
+ENV FASTACL_API_JSON=/usr/share/vpp/api/plugins/fastacl.api.json \
+    PYTHONPATH=/opt/fastacl
+COPY --from=builder /build/src/plugins/fastacl/fastacl.api.json ${FASTACL_API_JSON}
+RUN python3 -c 'import json, os, vpp_papi; assert json.load(open(os.environ["FASTACL_API_JSON"]))["messages"]' \
+    && grep -Eq '^[[:space:]]*nodaemon([[:space:]]|$)' /etc/vpp/startup.conf
 COPY webui/*.py /opt/fastacl/webui/
 COPY webui/static /opt/fastacl/webui/static
 COPY LICENSE NOTICE /usr/share/doc/spillway/
@@ -83,9 +87,6 @@ RUN python3 -m compileall -q /opt/fastacl/webui
 RUN VPP_PLUGIN_DIR="/usr/lib/$(uname -m)-linux-gnu/vpp_plugins" \
     && mkdir -p "${VPP_PLUGIN_DIR}" \
     && ln -sf /opt/fastacl/lib/vpp_plugins/fastacl_plugin.so "${VPP_PLUGIN_DIR}/fastacl_plugin.so"
-
-ENV FASTACL_API_JSON=/usr/share/vpp/api/plugins/fastacl.api.json \
-    PYTHONPATH=/opt/fastacl
 
 WORKDIR /opt/fastacl
 EXPOSE 8080 179 50051
