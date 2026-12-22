@@ -182,7 +182,7 @@ The highest rate without loss in every run was 1 Gb/s of IMIX. Several values ch
 
 Two pinned runs stopped before sending records because the sender had no route. Starting the generator resets the sender's link, at times twice, which removes the test route. Both runs were repeated.
 
-The driver starts with 512 RX descriptors after each boot. The lab host now sets 8,160 with an enabled oneshot unit, `spillway-rx-ring.service`, that runs `ethtool -G ens16np0 rx 8160` and is ordered before `docker.service`. Starting it by hand restored 8,160 from 512. A reboot with it has not been tested.
+The driver starts with 512 RX descriptors after each boot. The lab host now sets 8,160 with an enabled oneshot unit, `spillway-rx-ring.service`, that runs `ethtool -G ens16np0 rx 8160` and is ordered before `docker.service`. After a reboot of the lab VM the NIC had 8,160 descriptors, and the containers, FastACL, the static neighbor and telemetry recovered unaided with an empty rule table.
 
 ## Scrubbing correctness, 2026-12-22
 
