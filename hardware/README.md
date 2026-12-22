@@ -145,7 +145,44 @@ VPP does not report packets that the kernel drops when its AF_PACKET ring is ful
 | 500 Mb/s, VPP stopped for one second | 704,926 | 597,002 | 0 | 107,926 |
 | 3 Gb/s for four seconds, before the counter existed | 2,713,963 | 2,713,965 | 30,617 | 0 read from the socket |
 
-The totals agree within two packets, the skew between the snapshots. The first case fired the VPP alert in Grafana within about 40 seconds. In the second case the NIC lost the packets before Linux received them, so watch both counters. The loaded routed run that lost 70 records has not been repeated with this counter.
+The totals agree within two packets, the skew between the snapshots. The first case fired the VPP alert in Grafana within about 40 seconds. In the second case the NIC lost the packets before Linux received them, so watch both counters. The loaded routed run was [repeated on a quieter host](#quiet-host-and-pinned-cpus-2026-12-22).
+
+### Quiet host and pinned CPUs, 2026-12-22
+
+The routed check and a capacity ladder ran on a quieter Proxmox host with two VM layouts. Both used CPU type `host`, 8,160 RX descriptors, one VPP thread and an image with the IPv6 fix and the ring loss counter.
+
+- **16 vCPUs, unpinned.** The layout of the earlier runs.
+- **8 vCPUs, pinned.** One socket with affinity to host threads 4-11, which are performance cores. The affinity covers the VM as a whole. It does not reserve the threads against other VMs.
+
+Each loaded routed run offered 20,000 clean records with 500 Mb/s of IMIX to drop.
+
+| Layout | Loaded runs | Clean lost | Blocked received | P99 ms | Max ms | Steal on the VPP CPU |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 16 vCPUs, unpinned | 3 | 0 of 60,000 | 0 | 3.8 to 6.9 | 27.6 to 55.0 | 4% to 12% |
+| 8 vCPUs, pinned | 3 | 0 of 60,000 | 0 | 1.2 to 3.3 | 16.5 to 25.1 | 1% to 2% |
+
+The capacity runs lasted 10 seconds each, and one rule dropped all traffic. IMIX used 16 flows, the other rows one flow. Lost packets are NIC misses plus `rx-miss`. Every arriving packet was a FastACL drop, a NIC miss or a ring miss.
+
+| Traffic | Packets/s | Lost, unpinned | Lost, pinned |
+| --- | ---: | ---: | ---: |
+| 1 Gb/s IMIX | 327,000 | 0 | 0 |
+| 2 Gb/s IMIX | 650,000 | 0.0002% | 0.07%, 0.004%, 0.14% |
+| 2.5 Gb/s IMIX | 818,000 | not run | 0.20% |
+| 3 Gb/s IMIX | 980,000 | 12.1% | 0.04%, 0.17%, 0.29% |
+| 4 Gb/s IMIX | 1,310,000 | 12.4% | 2.8% |
+| 1 Gb/s, 512 bytes | 227,000 | 0.004%, 0% | 0% |
+| 2 Gb/s, 512 bytes | 468,000 | 0.55% | 0.50% |
+| 3 Gb/s, 512 bytes | 705,000 | 1.5% | 3.8% |
+| 4 Gb/s, 512 bytes | 940,000 | 3.8% | 1.9% |
+| 1 Gb/s, 64 bytes | 1,490,000 | 36.7% | 15.0% |
+
+Unpinned IMIX losses were mostly ring misses, so VPP fell behind. All pinned losses were NIC misses. Pinning did not remove the small losses from 2 Gb/s up, and single-flow results did not improve consistently. One flow uses one RX queue.
+
+The highest rate without loss in every run was 1 Gb/s of IMIX. Several values changed at once between the layouts, including the vCPU and queue count, so the gain is not proof that pinning alone caused it. The quiet host lost no clean records in either layout. This supports host contention as the cause of the earlier loss of 70 records but does not prove it.
+
+Two pinned runs stopped before sending records because the sender had no route. Starting the generator resets the sender's link, at times twice, which removes the test route. Both runs were repeated.
+
+The driver starts with 512 RX descriptors after each boot. The lab host now sets 8,160 with an enabled oneshot unit, `spillway-rx-ring.service`, that runs `ethtool -G ens16np0 rx 8160` and is ordered before `docker.service`. After a reboot of the lab VM the NIC had 8,160 descriptors, and the containers, FastACL, the static neighbor and telemetry recovered unaided with an empty rule table.
 
 ## Scrubbing correctness, 2026-12-22
 
