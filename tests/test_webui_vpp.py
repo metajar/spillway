@@ -17,7 +17,7 @@ from dataclasses import replace
 from pathlib import Path
 
 import pytest
-from scapy.all import IP, IPv6, Raw, TCP, UDP
+from scapy.all import ICMP, IP, ICMPv6EchoRequest, IPv6, IPv6ExtHdrFragment, Raw, TCP, UDP
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 if str(REPO_ROOT) not in sys.path:
@@ -1395,3 +1395,61 @@ def test_a_rule_that_expires_during_a_rollback_is_no_lost_vpp(vpp_webui, monkeyp
         assert 0 < next(r for r in backend.list_rules() if r.order == 30).stats.remaining_ttl_sec < 59
     finally:
         backend.close()
+
+
+def test_webui_malformed_template_drops_only_malformed_packets(vpp_webui):
+    base, auth, vpp = vpp_webui
+    templates = _http(base, "GET", "/api/templates", auth_header=auth)[1]["templates"]
+    rules = next(t for t in templates if t["id"] == "malformed-packets")["rules"]
+    status, result = _http(base, "POST", "/api/rules/batch", {"rules": rules}, auth_header=auth)
+    assert (status, result["added"]) == (201, len(rules))
+
+    def ip4(l4, **fields):
+        return IP(**{"src": "198.18.0.1", "dst": "10.1.0.1", **fields}) / l4
+
+    def ip6(l4, src="2001:db8:1::1"):
+        return IPv6(src=src, dst="2001:db8:e1::1") / l4
+
+    def tcp(flags, **fields):
+        return TCP(sport=40000, dport=443, flags=flags, **fields)
+
+    udp = UDP(sport=40000, dport=443) / Raw(b"payload")
+    # One packet for each rule, in the order of the template.
+    bad = [
+        ip4(udp, src="127.0.0.1"),
+        ip4(udp, src="224.0.0.5"),
+        ip6(udp, src="ff02::5"),
+        ip6(udp, src="::1"),
+        ip4(Raw(bytes(tcp("S"))[:10]), proto=6),
+        ip4(Raw(bytes(udp)[:4]), proto=17),
+        IPv6(src="2001:db8:1::1", dst="2001:db8:e1::1", nh=6) / Raw(bytes(tcp("S"))[:10]),
+        IPv6(src="2001:db8:1::1", dst="2001:db8:e1::1", nh=17) / Raw(bytes(udp)[:4]),
+        ip4(tcp("FPU")),
+        ip4(tcp("SF")),
+        ip4(tcp("SR")),
+        ip4(tcp("S", dataofs=0)),
+        ip4(tcp("S", dataofs=4)),
+        ip4(TCP(sport=40000, dport=0, flags="S")),
+        ip4(UDP(sport=40000, dport=0) / Raw(b"payload")),
+        ip4(UDP(sport=40000, dport=443, len=4) / Raw(b"payload")),
+        ip4(Raw(b"x" * 600), proto=1, frag=8190),
+    ]
+    assert len(vpp.send_and_capture(bad)) == 0
+    listed = _http(base, "GET", "/api/rules", auth_header=auth)[1]["rules"]
+    assert [r["stats"]["packet_count"] for r in sorted(listed, key=lambda r: r["order"])] == [1] * len(rules)
+
+    good = [
+        *(family(tcp(flags)) for family in (ip4, ip6) for flags in ("S", "SEC", "SA", "A", "PA", "FA", "R", "RA")),
+        ip4(tcp("S", options=[("MSS", 1460), ("WScale", 7)])),
+        ip4(udp),
+        ip6(udp),
+        ip4(UDP(sport=40000, dport=443)),
+        ip6(UDP(sport=40000, dport=443)),
+        ip4(UDP(sport=0, dport=443) / Raw(b"payload")),
+        ip4(udp, flags="MF"),
+        *(ip4(Raw(b"tail"), proto=proto, frag=185) for proto in (6, 17)),
+        ip6(IPv6ExtHdrFragment(offset=185, m=0, nh=6, id=5) / Raw(b"tail")),
+        ip4(ICMP() / Raw(b"ping")),
+        ip6(ICMPv6EchoRequest(data=b"ping")),
+    ]
+    assert len(vpp.send_and_capture(good)) == len(good)

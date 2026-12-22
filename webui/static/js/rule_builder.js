@@ -754,9 +754,11 @@ export class RuleBuilder {
             <span class="stamp stamp-neutral">${escapeHtml(t.category)}</span>
           </div>
           <div class="template-desc">${escapeHtml(t.description)}</div>
-          <div class="match-list">${renderMatchTokens(t.rule.match, { includePrefixes: true })}</div>
+          <div class="match-list">${
+            t.rules ? `${t.rules.length} rules` : renderMatchTokens(t.rule.match, { includePrefixes: true })
+          }</div>
           <div class="template-actions">
-            <button type="button" class="btn btn-primary btn-xs" data-tpl-customize="${escapeHtml(t.id)}">Customize in Builder</button>
+            ${t.rules ? "" : `<button type="button" class="btn btn-primary btn-xs" data-tpl-customize="${escapeHtml(t.id)}">Customize in Builder</button>`}
             <button type="button" class="btn btn-secondary btn-xs" data-tpl-add="${escapeHtml(t.id)}">Install Directly</button>
           </div>
         </div>`
@@ -779,8 +781,13 @@ export class RuleBuilder {
         if (!tpl) return;
         addBtn.disabled = true;
         try {
-          const res = await api.addRule(tpl.rule);
-          this.toast(`Installed "${tpl.name}" as rule #${res.rule.rule_index}`, "success");
+          if (tpl.rules) {
+            const res = await api.addRulesBatch(tpl.rules);
+            this.toast(`Installed "${tpl.name}": ${res.added} rules added, ${res.skipped_duplicates} already present`, "success");
+          } else {
+            const res = await api.addRule(tpl.rule);
+            this.toast(`Installed "${tpl.name}" as rule #${res.rule.rule_index}`, "success");
+          }
           this.close();
           await this.onSaved();
         } catch (err) {

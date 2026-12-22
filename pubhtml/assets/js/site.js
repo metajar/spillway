@@ -210,7 +210,7 @@ const PLATES = {
     src: "assets/screenshots/webui-composer.png",
     title: "Visual FlowSpec Rule Composer — 12 RFC Types + Bit/Byte Offsets + Live CLI",
     badge: "Tab 01 · Composer Drawer",
-    desc: "Right slide-over composer keeping active rule orders visible while authoring IPv4/IPv6 prefixes, negation (!not), interactive TCP/fragment bitmasks, L3/L4/Payload offsets, 17 templates, CLI batch import, or bulk CIDRs.",
+    desc: "Right slide-over composer keeping active rule orders visible while authoring IPv4/IPv6 prefixes, negation (!not), interactive TCP/fragment bitmasks, L3/L4/Payload offsets, 18 templates, CLI batch import, or bulk CIDRs.",
   },
   datapath: {
     src: "assets/screenshots/webui-datapath.png",

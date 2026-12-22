@@ -130,6 +130,10 @@
                 <td>Put the hosts into an IP set and use one rule. Or set <code>tuple-merge off</code> in <code>startup.conf</code>: then each combination of prefix lengths is a lookup of its own, so 250 combinations cost about 60,000 clocks instead of 1,500.</td>
               </tr>
               <tr>
+                <td><strong>IPv6 packets with a long extension header chain are dropped.</strong><br>The filter follows 4 headers or 256 bytes. Packets that go on behind that are dropped before the rules, because their ports are unknown. So are first fragments that end before the ports, and jumbograms.</td>
+                <td>Watch <code>packets dropped (IPv6 header chain too long)</code> in <code>show errors</code>. A permit rule does not exempt them.</td>
+              </tr>
+              <tr>
                 <td><strong>Payload searches are expensive.</strong><br>10 <code>substr</code> rules cost about 8,500 clocks on large packets at the default depth, and up to 187,000 at depth 2048.</td>
                 <td>Use few of them, with a small <code>depth</code> and a prefix, protocol and port, so that only suspicious packets are searched. Prefer an <code>offset</code> match if the position is known.</td>
               </tr>

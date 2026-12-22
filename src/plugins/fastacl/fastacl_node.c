@@ -232,6 +232,24 @@ fastacl_parse_ip4 (fastacl_parsed_t *p, ip4_header_t *ip4, u16 avail, u32 chain_
 	    NULL;
 }
 
+/* The walk ended at the header at offset. Does the packet go on behind it? The walk
+ * stops after IP6_EXT_HDR_MAX headers or IP6_EXT_HDR_MAX_DEPTH bytes. A first fragment
+ * has to hold the whole chain and the transport header (RFC 7112). */
+static_always_inline u8
+fastacl_ip6_l4_hidden (const fastacl_parsed_t *p, ip6_header_t *ip6, u8 proto, u32 offset)
+{
+  u8 *eh = (u8 *) ip6 + offset;
+  int first_fragment = !!(p->pkt_frag_flags & FASTACL_FRAG_FF);
+
+  if (!ip6_ext_hdr (proto) && proto != IP_PROTOCOL_IPV6_FRAGMENTATION &&
+      proto != IP_PROTOCOL_IPSEC_AH)
+    return first_fragment && offset + ip6_ext_header_len_s (proto, eh) > p->ip_len;
+  if (offset + sizeof (ip6_ext_header_t) > p->pkt_len)
+    return p->ip_len > p->pkt_len;
+  return ((ip6_ext_header_t *) eh)->next_hdr != IP_PROTOCOL_IP6_NONXT &&
+	 (first_fragment || offset + ip6_ext_header_len_s (proto, eh) < p->ip_len);
+}
+
 static_always_inline void
 fastacl_parse_ip6 (fastacl_parsed_t *p, vlib_buffer_t *b, ip6_header_t *ip6, u16 avail,
 		   u32 chain_avail)
@@ -248,18 +266,32 @@ fastacl_parse_ip6 (fastacl_parsed_t *p, vlib_buffer_t *b, ip6_header_t *ip6, u16
   p->pkt_proto = ip6->protocol;
   p->pkt_frag_flags = 0;
   p->l4 = NULL;
+  p->l4_hidden = 0;
 
   if (p->pkt_len <= sizeof (ip6_header_t))
-    return; /* nothing follows the fixed header */
+    {
+      /* Nothing follows the fixed header, unless this is a jumbogram: some receivers
+       * then take the length from the frame. */
+      p->l4_hidden = ip6->payload_length == 0 &&
+		     ip6->protocol == IP_PROTOCOL_IP6_HOP_BY_HOP_OPTIONS &&
+		     chain_avail > sizeof (ip6_header_t);
+      return;
+    }
 
   /* ip6_ext_header_walk is bounded by the buffer, not by pkt_len. For a decapped
    * packet the outer length can end first, so apply the same limits here. */
   if (sizeof (ip6_header_t) + ip6_ext_header_len_s (ip6->protocol, ip6 + 1) > p->pkt_len)
-    return;
+    {
+      p->l4_hidden = fastacl_ip6_l4_hidden (p, ip6, ip6->protocol, sizeof (ip6_header_t));
+      return;
+    }
 
   int last = ip6_ext_header_walk (b, ip6, IP_PROTOCOL_IPV6_FRAGMENTATION, &chain);
   if (last < 0)
-    return;
+    {
+      p->l4_hidden = fastacl_ip6_l4_hidden (p, ip6, ip6->protocol, sizeof (ip6_header_t));
+      return;
+    }
   while (chain.length > 1 && chain.eh[chain.length - 1].offset >= p->pkt_len)
     chain.length--;
 
@@ -281,6 +313,7 @@ fastacl_parse_ip6 (fastacl_parsed_t *p, vlib_buffer_t *b, ip6_header_t *ip6, u16
   u32 l4_offset = chain.eh[chain.length - 1].offset;
 
   p->pkt_proto = chain.eh[chain.length - 1].protocol;
+  p->l4_hidden = fastacl_ip6_l4_hidden (p, ip6, p->pkt_proto, l4_offset);
   if (l4_offset < p->pkt_len)
     p->l4 = (u8 *) ip6 + l4_offset;
 }
@@ -541,6 +574,14 @@ fastacl_node_inline (vlib_main_t *vm, vlib_node_runtime_t *node, vlib_frame_t *f
 
       if (PREDICT_FALSE (p_cur.unparseable))
 	n_unparseable++;
+      else if (PREDICT_FALSE (p_cur.l4_hidden))
+	{
+	  /* Ahead of the rules: a wide permit or police rule would pass a port that an
+	   * earlier rule drops. */
+	  next0 = FASTACL_NEXT_DROP;
+	  b[0]->error = node->errors[FASTACL_ERROR_L4_HIDDEN];
+	  n_dropped++;
+	}
       else
 	{
 	  u8 action_type = 0;
