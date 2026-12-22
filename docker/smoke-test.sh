@@ -213,11 +213,38 @@ rule = {"order": 10, "match": {"proto": 1}, "action": {"type": "drop"}}
 urllib.request.urlopen(urllib.request.Request("http://127.0.0.1:8080/api/rules", json.dumps(rule).encode(),
     {"Content-Type": "application/json", "Authorization": f"Basic {login}"}))'
 ! ping_vpp || fail 'a drop rule did not stop the packets'
+# VPP answers as soon as its interface is up, so the saved rule must be there before that.
+pinger=$(docker run -d --network "$network" --cap-add NET_ADMIN busybox sh -c \
+  "arp -s $address 02:fe:00:00:00:01 && exec ping -i 0.05 $address")
+ids+=("$pinger")
 kill_child vpp
 wait_restarted
+docker kill -s INT "$pinger" >/dev/null
+timeout 10 docker wait "$pinger" >/dev/null
+[[ $(docker logs "$pinger" 2>&1) == *' 0 packets received'* ]] || {
+  docker logs "$pinger" 2>&1 | tail -3 >&2
+  fail 'packets passed before the saved rule was back'
+}
 [[ $(docker exec "$cid" vppctl show fastacl interface) == *host-eth0* ]] || fail 'interface is not armed after a VPP crash'
 ! ping_vpp || fail 'the drop rule did not come back after a VPP crash'
 [[ $(docker logs "$cid" 2>&1) != *'so nothing is filtered'* ]] || fail 'warning about missing interfaces is wrong'
+
+# Saved rules that cannot be loaded keep the interface out of VPP, but the web UI starts.
+saved_state() {
+  docker exec "$cid" python3 -c '
+import sqlite3, sys
+with sqlite3.connect("/var/lib/fastacl/fastacl.db", timeout=10) as conn:
+    conn.execute(sys.argv[1])' "$1"
+}
+saved_state "UPDATE kv_state SET value_json = '{\"rules\": 1}' WHERE key = 'desired_state'"
+docker restart -t 9 "$cid" >/dev/null
+wait_healthy
+[[ $(docker exec "$cid" vppctl show interface) != *host-eth0* ]] || fail 'interface is up without the saved rules'
+[[ $(docker logs "$cid" 2>&1) == *'the saved rules could not be loaded'* ]] || fail 'no warning about held interfaces'
+saved_state "DELETE FROM kv_state WHERE key IN ('desired_state', 'recovery_unreadable_state')"
+docker restart -t 9 "$cid" >/dev/null
+wait_healthy
+ping_vpp || fail 'VPP does not answer after the saved state was corrected'
 
 echo 'set interface state nosuch up' >"$work/broken.vpp"
 start -e FASTACL_UI_PASS -v "$work/broken.vpp:/etc/vpp/interfaces.vpp:ro" "$all" --gobgp-mode mock

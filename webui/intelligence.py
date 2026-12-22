@@ -812,12 +812,14 @@ def evaluate_vip_anomalies(
     *,
     gobgp: GoBGPClient | None = None,
     simulated_telemetry: dict[str, dict[str, float]] | None = None,
+    divert: bool = True,
 ) -> dict[str, Any]:
     """Evaluate VIPs, committing local state before attempting optional BGP diversion."""
     with backend.rule_transaction(scrub=True), store.transaction():
         result = _evaluate_vip_anomalies(backend, store, simulated_telemetry=simulated_telemetry)
     try:
-        _retry_incident_diversion(store, gobgp, result)
+        if divert:
+            _retry_incident_diversion(store, gobgp, result)
     except Exception as exc:
         # The local changes are committed and the caller still has to persist
         # them; the next evaluation retries the diversion.
@@ -949,6 +951,12 @@ def _evaluate_vip_anomalies(
 
 def _diversion_key(incident_id: int) -> str:
     return f"incident_diversion:{incident_id}"
+
+
+def incident_prefixes(store: ControlPlaneStore) -> set[str]:
+    """The prefixes diverted for open incidents, which _retry_incident_diversion() announces."""
+    intents = [store.load_kv(_diversion_key(inc["id"])) for inc in store.list_active_incidents()]
+    return {intent["prefix"] for intent in intents if intent}
 
 
 def _retry_incident_diversion(
@@ -1094,9 +1102,7 @@ def _withdraw_incident_diversion(
         else:
             if gobgp is not None:
                 gobgp.withdraw_prefix(prefix)
-            for peer in store.list_bgp_peers():
-                if prefix in peer["announced_prefixes"]:
-                    store.update_bgp_announced(peer["id"], [p for p in peer["announced_prefixes"] if p != prefix])
+            store.forget_announcement(prefix)
             return prefix
     return None
 

@@ -188,6 +188,23 @@ def configure_interfaces(env):
         raise StartupError(f"{INTERFACES}: {output}")
 
 
+def preload(sup, args, env, **kwargs):
+    """Put the saved rules into VPP while it has no interfaces, so that nothing passes unfiltered."""
+    print("[spillway] Loading the saved rules", flush=True)
+    # No deadline: a large rule set takes long, and until it is loaded no traffic may pass.
+    loader = subprocess.Popen([sys.executable, __file__, "preload", args.api_socket, args.api_json or "", args.db_path],
+                              env=env, start_new_session=True, **kwargs)
+    try:
+        while loader.poll() is None:
+            sup.check()
+            time.sleep(0.05)
+    finally:
+        if loader.poll() is None:
+            loader.kill()
+            loader.wait()
+    return loader.returncode == 0
+
+
 def launch(mode, argv):
     # Not at the top: the health check and the readiness probe also run this file and must stay cheap.
     from webui.__main__ import build_parser
@@ -260,8 +277,14 @@ def launch(mode, argv):
             sup.ready("VPP API socket", [sys.executable, __file__, "vpp-probe", args.api_socket, args.api_json or ""],
                       daemon_env, READY_SECONDS, lambda: socket_error(args.api_socket), **ui_user)
             if any(name == "VPP" for name, _ in sup.children):
-                configure_interfaces(daemon_env)
-                check_interfaces_at = time.monotonic() + 10
+                if not INTERFACES.is_file() or not args.auto_restore or preload(sup, args, daemon_env, **ui_user):
+                    configure_interfaces(daemon_env)
+                    check_interfaces_at = time.monotonic() + 10
+                else:
+                    os.environ["SPILLWAY_INTERFACES_HELD"] = "1"
+                    print(f"[spillway] warning: the saved rules could not be loaded, so {INTERFACES} is not run and no "
+                          "traffic passes; correct the saved state in the web UI, then restart the container",
+                          file=sys.stderr, flush=True)
 
         sup.start("Spillway Web UI", ui + argv, **ui_user)
         while True:
@@ -294,5 +317,17 @@ if __name__ == "__main__":
 
         backend = VPPBackend(api_socket=argv[0], api_json=argv[1] or None, client_name="spillway-readiness")
         backend.close()
+        sys.exit(0)
+    if mode == "preload":
+        from webui.__main__ import preload_saved_state
+        from webui.backend import VPPBackend
+
+        backend = VPPBackend(api_socket=argv[0], api_json=argv[1] or None, client_name="spillway-preload")
+        try:
+            preload_saved_state(backend, argv[2])
+        except Exception as exc:
+            sys.exit(f"[spillway] Loading the saved rules failed ({type(exc).__name__}: {exc})")
+        finally:
+            backend.close()
         sys.exit(0)
     sys.exit(launch(mode, argv))

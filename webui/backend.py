@@ -134,6 +134,8 @@ def _stored_match(match: MatchSpec, ip6_sets: set[int]) -> MatchSpec:
 class FastACLBackend(ABC):
     """Thread-safe backend interface for managing Spillway (VPP FastACL)."""
 
+    recovery_required = False
+
     def __init__(self) -> None:
         self._lock = threading.RLock()
         # The sets written in the innermost configuration transaction, with the prefixes added or removed.

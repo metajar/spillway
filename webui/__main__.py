@@ -8,9 +8,13 @@ import os
 import secrets
 import signal
 import socket
+import sqlite3
 import sys
+import tempfile
 import threading
 import time
+from contextlib import closing
+from pathlib import Path
 from typing import Any
 
 from .auth import AuthManager, hash_password, verify_password
@@ -125,6 +129,30 @@ def _restore_saved_state(backend: FastACLBackend, store: ControlPlaneStore) -> d
         print(f"WARNING: quarantine of rejected rules failed ({type(exc).__name__}: {exc})",
               file=sys.stderr, flush=True)
     return result
+
+
+def preload_saved_state(backend: FastACLBackend, db_path: str) -> None:
+    """Put the saved state into VPP before the container creates the interfaces. Raises if that fails.
+
+    Works on a copy of the database: the web UI applies the state again right after, and only
+    then is a refused rule quarantined. One that redirects to an interface is refused here,
+    because its interface does not exist yet.
+    """
+    if not Path(db_path).is_file():
+        return
+    with tempfile.TemporaryDirectory() as tmp:
+        copy = Path(tmp) / "state.db"
+        with closing(sqlite3.connect(Path(db_path).resolve().as_uri() + "?mode=ro", uri=True)) as source:
+            with closing(sqlite3.connect(copy)) as target:
+                source.backup(target)
+        with closing(ControlPlaneStore(copy)) as store:
+            unreadable = load_unreadable(store)
+            if unreadable:
+                # The state saved since then may lack the rules of this one.
+                raise BackendError(f"an earlier saved state could not be applied ({unreadable['error']})")
+            saved = store.load_kv("desired_state")
+            if saved:
+                apply_desired_state(saved, backend, store, rejected=[])
 
 
 def _describe_unapplied(unapplied: dict[str, Any]) -> str:
@@ -456,6 +484,11 @@ def main(argv: list[str] | None = None) -> int:
     unreadable = load_unreadable(store)
     if unreadable and unreadable["at"] >= started_at:
         server.startup_restore_failed(unreadable["error"])
+    if os.environ.get("SPILLWAY_INTERFACES_HELD"):  # set by docker/launch.py
+        server.interfaces_held = True
+        if not unreadable:
+            server.startup_restore_failed("the saved state was not in VPP in time, so the interfaces are held down")
+    server.announce_saved_prefixes()
 
     def _handle_sig(_signum: int, _frame: object) -> None:
         print("\nShutting down Spillway Web UI...", file=sys.stderr)

@@ -861,6 +861,25 @@ class ControlPlaneStore:
                 (json.dumps(prefixes), time.time(), peer_id),
             )
 
+    def list_announcements(self) -> dict[str, dict[str, Any]]:
+        """The manual announcements by prefix, with what is needed to make them again."""
+        return self.load_kv("bgp_announcements", {})
+
+    def save_announcement(self, prefix: str, nexthop: str, community: str, target_peer_ids: list[int]) -> None:
+        with self.transaction():
+            self.save_kv("bgp_announcements", {**self.list_announcements(), prefix: {
+                "nexthop": nexthop, "community": community, "target_peer_ids": target_peer_ids}})
+
+    def forget_announcement(self, prefix: str) -> None:
+        """Forget a withdrawn prefix, for every peer: GoBGP has one route per prefix, not one per peer."""
+        with self.transaction():
+            saved = self.list_announcements()
+            if saved.pop(prefix, None) is not None:
+                self.save_kv("bgp_announcements", saved)
+            for peer in self.list_bgp_peers():
+                if prefix in peer["announced_prefixes"]:
+                    self.update_bgp_announced(peer["id"], [p for p in peer["announced_prefixes"] if p != prefix])
+
     def delete_bgp_peer(self, peer_id: int) -> bool:
         with self.transaction():
             cur = self._conn.execute("DELETE FROM bgp_peers WHERE id=?", (peer_id,))
