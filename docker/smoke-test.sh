@@ -218,7 +218,12 @@ pinger=$(docker run -d --network "$network" --cap-add NET_ADMIN busybox sh -c \
   "arp -s $address 02:fe:00:00:00:01 && exec ping -i 0.05 $address")
 ids+=("$pinger")
 # The quickstart recommends to have important rules in both places.
-sed -i '1i fastacl rule add order 10 proto 1 action drop' "$work/interfaces.vpp"
+cp "$work/interfaces.vpp" "$work/interfaces.orig"
+{
+  printf '%s\n' 'fastacl rule add order 10 \' '  proto 1 action drop # saved too'
+  cat "$work/interfaces.orig"
+  echo '# end'
+} >"$work/interfaces.vpp"
 kill_child vpp
 wait_restarted
 docker kill -s INT "$pinger" >/dev/null
@@ -243,7 +248,7 @@ docker restart -t 9 "$cid" >/dev/null
 wait_healthy
 [[ $(docker exec "$cid" vppctl show interface) != *host-eth0* ]] || fail 'interface is up without the saved rules'
 [[ $(docker logs "$cid" 2>&1) == *'the saved rules could not be loaded'* ]] || fail 'no warning about held interfaces'
-sed -i 1d "$work/interfaces.vpp"
+cat "$work/interfaces.orig" >"$work/interfaces.vpp"
 saved_state "DELETE FROM kv_state WHERE key IN ('desired_state', 'recovery_unreadable_state')"
 docker restart -t 9 "$cid" >/dev/null
 wait_healthy

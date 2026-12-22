@@ -131,15 +131,17 @@ def _restore_saved_state(backend: FastACLBackend, store: ControlPlaneStore) -> d
     return result
 
 
-def preload_saved_state(backend: FastACLBackend, db_path: str) -> None:
+def preload_saved_state(backend: FastACLBackend, db_path: str) -> bool:
     """Put the saved state into VPP before the container creates the interfaces. Raises if that fails.
+
+    Returns whether there was one.
 
     Works on a copy of the database: the web UI applies the state again right after, and only
     then is a refused rule quarantined. One that redirects to an interface is refused here,
     because its interface does not exist yet.
     """
     if not Path(db_path).is_file():
-        return
+        return False
     with tempfile.TemporaryDirectory() as tmp:
         copy = Path(tmp) / "state.db"
         with closing(sqlite3.connect(Path(db_path).resolve().as_uri() + "?mode=ro", uri=True)) as source:
@@ -153,6 +155,7 @@ def preload_saved_state(backend: FastACLBackend, db_path: str) -> None:
             saved = store.load_kv("desired_state")
             if saved:
                 apply_desired_state(saved, backend, store, rejected=[])
+            return bool(saved)
 
 
 def _describe_unapplied(unapplied: dict[str, Any]) -> str:

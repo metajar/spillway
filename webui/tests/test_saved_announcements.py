@@ -164,6 +164,40 @@ def test_open_incident_leaves_a_manual_announcement_alone(start):  # noqa: F811
     assert start(_backend(), apply, *MOCK) == before
 
 
+def test_incident_leaves_an_announcement_made_during_it(start):  # noqa: F811
+    vip = "203.0.113.10/32"
+
+    def act(api):
+        peer = api.add_peer()
+        api.add_vip(bgp_divert_enabled=True)
+        api.attack()
+        assert _routes(api)[0]
+        _announce(api, vip, peer_id=peer, next_hop="192.0.2.7")
+        api.ok("POST", f"/api/incidents/{api.store.list_active_incidents()[0]['id']}/resolve")
+        return [r["nexthop"] for r in _routes(api)[0]], list(api.store.list_announcements())
+
+    assert start(_backend(), act, *RESTORE) == (["192.0.2.7"], [vip])
+
+
+def test_incident_diverts_a_prefix_whose_own_peers_are_gone(start):  # noqa: F811
+    vip = "203.0.113.10/32"
+
+    def fill(api):
+        api.add_peer()
+        gone = api.add_peer("192.0.2.253")
+        api.add_vip(bgp_divert_enabled=True)
+        _announce(api, vip, target_peer_ids=[gone])
+        api.attack()
+        api.ok("DELETE", f"/api/bgp/peers/{gone}")
+
+    def evaluate(api):
+        api.server.evaluate_anomalies(_AUTOMATION_PRINCIPAL)
+        return [r["prefix"] for r in _routes(api)[0]]
+
+    start(_backend(), fill, *RESTORE)
+    assert start(_backend(), evaluate, *RESTORE) == [vip]
+
+
 def test_learned_route_is_not_our_announcement(start, monkeypatch):  # noqa: F811
     start(_backend(), lambda api: _announce(api, peer_id=api.add_peer()), *RESTORE)
     announced = []
@@ -206,7 +240,8 @@ def test_scope_without_a_disabled_peer(start):  # noqa: F811
         ({PREFIX: [first, second], "203.0.113.0/24": [first]}, []))
 
 
-def test_prefix_waits_until_the_interface_is_filtered(start):  # noqa: F811
+@pytest.mark.parametrize("by_operator", [False, True])
+def test_prefix_waits_until_the_interface_is_filtered(start, by_operator):  # noqa: F811
     class Refusing(RestartableBackend):
         refuse = True
 
@@ -223,8 +258,11 @@ def test_prefix_waits_until_the_interface_is_filtered(start):  # noqa: F811
     def arm(api):
         waiting = _routes(api)
         api.backend.refuse = False
-        api.server._interfaces_pending = dict.fromkeys(api.server._interfaces_pending)  # due at once
-        api.server.check_node_state()
+        if by_operator:
+            api.ok("POST", "/api/interfaces/1", {"enable": True})
+        else:
+            api.server._interfaces_pending = dict.fromkeys(api.server._interfaces_pending)  # due at once
+            api.server.check_node_state()
         return waiting, _routes(api)[1]
 
     start(_backend(), fill, *RESTORE)
@@ -259,7 +297,7 @@ def test_preload_installs_rules_and_leaves_the_records_to_the_web_ui(start):  # 
     names, backend._interface_names = backend._interface_names, lambda: {}
     before = _dump(start.db)
 
-    webui_main.preload_saved_state(backend, start.db)
+    assert webui_main.preload_saved_state(backend, start.db)
 
     assert _dump(start.db) == before
     assert [r.order for r in backend.list_rules()] == [10, 20]
@@ -274,9 +312,9 @@ def test_preload_installs_rules_and_leaves_the_records_to_the_web_ui(start):  # 
 
 def test_preload_without_saved_state(tmp_path):
     backend = _backend()
-    webui_main.preload_saved_state(backend, str(tmp_path / "none.db"))
+    assert not webui_main.preload_saved_state(backend, str(tmp_path / "none.db"))
     ControlPlaneStore(tmp_path / "empty.db").close()
-    webui_main.preload_saved_state(backend, str(tmp_path / "empty.db"))
+    assert not webui_main.preload_saved_state(backend, str(tmp_path / "empty.db"))
     assert backend.list_rules() == [] and not (tmp_path / "none.db").exists()
 
 

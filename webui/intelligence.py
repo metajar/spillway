@@ -959,6 +959,16 @@ def incident_prefixes(store: ControlPlaneStore) -> set[str]:
     return {intent["prefix"] for intent in intents if intent}
 
 
+def _manual_prefixes(store: ControlPlaneStore) -> set[str]:
+    """The manual announcements which incidents leave alone: they have their own next hop and peers.
+
+    Not one whose peers are all gone or disabled, which would leave the prefix undiverted.
+    """
+    enabled = {p["id"] for p in store.list_bgp_peers() if p["enabled"]}
+    return {prefix for prefix, route in store.list_announcements().items()
+            if not route["target_peer_ids"] or enabled & set(route["target_peer_ids"])}
+
+
 def _retry_incident_diversion(
     store: ControlPlaneStore, gobgp: GoBGPClient | None, result: dict[str, Any]
 ) -> None:
@@ -970,9 +980,8 @@ def _retry_incident_diversion(
         live = {item["prefix"] for item in list_rib()} if list_rib else set()
     except (GoBGPError, OSError):
         return
-    manual = store.list_announcements()
+    manual = _manual_prefixes(store)
     for inc, intent in intents:
-        # A manual announcement has its own next hop and peers, and outlasts the incident.
         if not intent or intent["prefix"] in manual:
             continue
         prefix = intent["prefix"]
@@ -1095,6 +1104,8 @@ def _withdraw_incident_diversion(
     diversion = store.load_kv(_diversion_key(incident_id))
     if diversion and diversion["owned"]:
         prefix = diversion["prefix"]
+        if prefix in _manual_prefixes(store):
+            return None
         for other in active_others:
             key = _diversion_key(other["id"])
             secondary = store.load_kv(key)

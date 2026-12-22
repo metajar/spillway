@@ -480,6 +480,7 @@ show fastacl aggregate-counters</pre>
         <p><strong>The all-in-one container closes this window</strong> for interfaces that <code>interfaces.vpp</code> creates and arms with <code>set interface fastacl &lt;if&gt; enable</code>. With <code>FASTACL_UI_AUTO_RESTORE</code> on, as the image sets it, the container loads the saved rules, IP sets and scrub settings before it runs that file. In the smoke test no ping that a saved rule drops got through while VPP crashed and came back.</p>
         <ul>
           <li><strong>If the saved state cannot be loaded, the container does not run <code>interfaces.vpp</code>, and no traffic passes.</strong> The log says so and the Web UI starts. Restore a snapshot, or keep what VPP has with <code>POST /api/persistence/save</code>, discard the unreadable state, then restart the container.</li>
+          <li>Once saved rules are loaded, a <code>fastacl rule add</code> or <code>fastacl ipset create</code> line in <code>interfaces.vpp</code> that fails is logged and skipped, since the rule or set is usually saved already. Any other failed command still stops the container.</li>
           <li>A saved rule that redirects to an interface is installed after the interface exists, about a second later. Rules that are refused are quarantined and do not hold the interfaces.</li>
         </ul>
         <p>The rest of this section is about bare metal, the standalone Web UI container, a VPP configuration of your own that creates the interfaces, and starts without <code>--auto-restore</code>.</p>

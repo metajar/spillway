@@ -20,6 +20,7 @@ RUN = Path("/run/spillway")
 DATA = Path("/var/lib/fastacl")
 READY_SECONDS = 60
 INTERFACES = Path("/etc/vpp/interfaces.vpp")
+NOTHING_SAVED = 3  # exit status of preload
 CREDENTIAL_VARS = ("FASTACL_UI_PASS", "FASTACL_UI_PASS_HASH", "FASTACL_UI_SECRET")
 WEAK_PASSWORDS = {"fastacl", "password", "password123", "admin", "changeme"}
 
@@ -180,7 +181,6 @@ def vppctl(env, *command, timeout=READY_SECONDS):
 
 # These fail for a rule or IP set that the saved state has already put into VPP.
 MAY_BE_SAVED = re.compile(r"\s*fastacl\s+(rule\s+add|ipset\s+create)\s")
-ALREADY_THERE = re.compile(r"duplicate rule|fastacl_ipset_create returned -116$")
 
 
 def configure_interfaces(env, rules_loaded):
@@ -189,27 +189,35 @@ def configure_interfaces(env, rules_loaded):
         return
     print(f"[spillway] Running {INTERFACES}", flush=True)
     if not rules_loaded:
-        run_commands(env, "exec", str(INTERFACES))
+        run_file(env, INTERFACES)
         return
+    # VPP skips the commands after a failed one, so those which may fail get a file each.
     part = RUN / "interfaces.vpp"
-    for saved, lines in itertools.groupby(INTERFACES.read_text().splitlines(), lambda line: bool(MAY_BE_SAVED.match(line))):
-        if saved:
-            for line in lines:
-                run_commands(env, line.strip(), allow=ALREADY_THERE)
-        else:
-            part.write_text("\n".join(lines) + "\n")
-            run_commands(env, "exec", str(part))
+    commands = re.findall(r"(?:[^\n]*\\\n)*(?:[^\n]+\n?|\n)", INTERFACES.read_text())  # a backslash continues a line
+    for may_be_saved, group in itertools.groupby(commands, lambda command: bool(MAY_BE_SAVED.match(command))):
+        for text in group if may_be_saved else ["".join(group)]:
+            part.write_text(text)
+            try:
+                run_file(env, part)
+            except StartupError:
+                if not may_be_saved:
+                    raise
+                # exec does not say why. The saved rules are in VPP, and the web UI removes all others.
+                print(f"[spillway] Not applied, since it is saved already or wrong: {text.strip()}", flush=True)
 
 
-def run_commands(env, *command, allow=None):
-    output = vppctl(env, *command).strip()
+def run_file(env, path):
+    output = vppctl(env, "exec", str(path)).strip()
     # vppctl exits with 0 even if a command fails, and VPP skips the commands after it.
-    if re.search(r"^(exec|connect|fastacl [a-z ]+):", output, re.M) and not (allow and allow.search(output)):
+    if re.search(r"^(exec|connect):", output, re.M):
         raise StartupError(f"{INTERFACES}: {output}")
 
 
 def preload(sup, args, env, **kwargs):
-    """Put the saved rules into VPP while it has no interfaces, so that nothing passes unfiltered."""
+    """Put the saved rules into VPP while it has no interfaces, so that nothing passes unfiltered.
+
+    Returns whether there were any. Raises StartupError if they could not be loaded.
+    """
     print("[spillway] Loading the saved rules", flush=True)
     # No deadline: a large rule set takes long, and until it is loaded no traffic may pass.
     loader = subprocess.Popen([sys.executable, __file__, "preload", args.api_socket, args.api_json or "", args.db_path],
@@ -226,6 +234,8 @@ def preload(sup, args, env, **kwargs):
             except subprocess.TimeoutExpired:
                 loader.kill()
                 loader.wait()
+    if loader.returncode not in (0, NOTHING_SAVED):
+        raise StartupError("the saved rules could not be loaded")
     return loader.returncode == 0
 
 
@@ -301,15 +311,17 @@ def launch(mode, argv):
             sup.ready("VPP API socket", [sys.executable, __file__, "vpp-probe", args.api_socket, args.api_json or ""],
                       daemon_env, READY_SECONDS, lambda: socket_error(args.api_socket), **ui_user)
             if any(name == "VPP" for name, _ in sup.children):
-                preloaded = INTERFACES.is_file() and args.auto_restore
-                if not preloaded or preload(sup, args, daemon_env, **ui_user):
-                    configure_interfaces(daemon_env, preloaded)
-                    check_interfaces_at = time.monotonic() + 10
-                else:
+                try:
+                    loaded = INTERFACES.is_file() and args.auto_restore and preload(sup, args, daemon_env, **ui_user)
+                except StartupError as exc:
+                    sup.check()  # VPP itself may be gone
                     os.environ["SPILLWAY_INTERFACES_HELD"] = "1"
-                    print(f"[spillway] warning: the saved rules could not be loaded, so {INTERFACES} is not run and no "
-                          "traffic passes; correct the saved state in the web UI, then restart the container",
+                    print(f"[spillway] warning: {exc}, so {INTERFACES} is not run and no traffic passes; "
+                          "correct the saved state in the web UI, then restart the container",
                           file=sys.stderr, flush=True)
+                else:
+                    configure_interfaces(daemon_env, loaded)
+                    check_interfaces_at = time.monotonic() + 10
 
         sup.start("Spillway Web UI", ui + argv, **ui_user)
         while True:
@@ -349,10 +361,10 @@ if __name__ == "__main__":
 
         backend = VPPBackend(api_socket=argv[0], api_json=argv[1] or None, client_name="spillway-preload")
         try:
-            preload_saved_state(backend, argv[2])
+            loaded = preload_saved_state(backend, argv[2])
         except Exception as exc:
             sys.exit(f"[spillway] Loading the saved rules failed ({type(exc).__name__}: {exc})")
         finally:
             backend.close()
-        sys.exit(0)
+        sys.exit(0 if loaded else NOTHING_SAVED)
     sys.exit(launch(mode, argv))

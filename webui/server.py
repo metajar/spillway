@@ -2395,6 +2395,8 @@ class FastACLRequestHandler(BaseHTTPRequestHandler):
                     raise
                 raise _FilterStaysOn(str(exc)) from exc
             self._audit(principal, "interface.toggle", f"sw_if#{sw_if_index}", {"enable": enable})
+            if enable:
+                self.server.announce_saved_prefixes()
             self._send_json(
                 HTTPStatus.OK,
                 {"sw_if_index": sw_if_index, "fastacl_enabled": enable},
