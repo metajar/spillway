@@ -45,6 +45,7 @@ def panel(title, unit, *queries, note="", stat=False):
 def dashboards():
     drops = f"rate(fastacl_packets_dropped_total{RATE})"
     hw = f"rate(spillway_nic_policy_drops_total{RATE})"
+    unicast = f"rate(spillway_nic_rx_unicast_total{RATE})"
     queue = f"rate(spillway_rx_queue_packets_total{RATE})"
     latency = f"sum by (le) (rate(spillway_processing_seconds_bucket{RATE}))"
     overview = [
@@ -58,8 +59,10 @@ def dashboards():
                ("Dropped", "fastacl_pps_dropped")),
          panel("Policy drops · hardware vs software", "pps", ("Software · VPP", drops),
                ("Hardware · {{device}}", hw),
-               note="RX loss and offload requests are excluded. The X710 lab series estimates drops from "
-                    "sideband matches. Cross-check against port RX counts before relying on totals.")],
+               ("Port unicast RX · {{device}}", unicast),
+               ("Excess matches · {{device}}", f"clamp_min({hw} - {unicast}, 0)"),
+               note="X710 drops are estimated from sideband matches. Positive excess means matches exceed "
+                    "port unicast arrivals. Check counter resets and sampling before trusting totals.")],
         [panel("Legitimate goodput", "bps", ("Verified payload", f"8 * rate(spillway_legitimate_bytes_total{RATE})"),
                note="Requires verified legitimate payload bytes received downstream. Forwarded traffic is not a substitute."),
          panel("P99 processing latency", "s", ("P99", f"histogram_quantile(0.99, {latency})"),

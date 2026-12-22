@@ -125,6 +125,9 @@ class Controller:
             raise RuntimeError("missing sideband match counter")
         values = {"flow_entries": int(bool(request)), "flow_capacity": capacity(self.device),
                   "policy_drops_total": int(counter[1])}
+        unicast = re.search(r"port\.rx_unicast:\s*(\d+)", stats)
+        if unicast:
+            values["rx_unicast_total"] = int(unicast[1])
         write(STATUS, {"request": request, "hardware": {self.device: values}})
 
 
