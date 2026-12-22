@@ -2,7 +2,25 @@
 
 ## Release decision
 
-Proceed to an isolated site trial. Keep production diversion off until the checks below pass on the intended path. This review uses version 1.0.1 (`3e4b1a3`) plus the local changes in this checkout. It supersedes the review of the older checkout at `8b8ff19`.
+Proceed to an isolated site trial. Keep production diversion off until the checks below pass on the intended path. This review uses version 1.0.1 at `319d5b5` plus the X710 telemetry, IPv6 parser and template changes that follow it. It supersedes the review of `fa06de8`.
+
+**The current lab VM is not a valid capacity baseline.** With 500 Mb/s of mixed background traffic it lost 70 of 20,000 clean routed records before the filter, and P99 latency reached 91 ms. No exported loss counter recorded it. The VM has no dedicated CPUs. See [the lab results](hardware/README.md#sustained-and-routed-checks-2026-12-22).
+
+### Status of the open items
+
+| Item | Status |
+|---|---|
+| Automated suites | Full suites passed before the IPv6 parser and template changes. Only the affected tests ran after them |
+| Routed IPv4 and IPv6 filtering on a virtual egress | Correct verdicts, clean loss under load in one of two runs |
+| Flood, malformed and spoofed traffic at low rate | Passed with an explicit policy. See [the correctness results](hardware/README.md#scrubbing-correctness-2026-12-22) |
+| IPv6 extension header bypass | Fixed in this checkout and verified on the X710 link |
+| Default handling of malformed transport packets | Forwarded unless rules drop them. Install the `malformed-packets` template and add a LAND rule for each protected address |
+| Loss between the NIC and VPP | Open. Not visible in the exported counters |
+| Acceptance limits for clean loss, throughput, latency and recovery | Open. The operator has not set them |
+| Cold boot | One lab VM start recovered with no saved policy. Policy, peers and a late NIC are untested |
+| Second physical egress | Open |
+| Independent withdrawal and rollback | Open |
+| More than one NIC rule, NIC table exhaustion | Open. The controller supports one exact UDP rule |
 
 ### Before enabling diversion
 
@@ -21,32 +39,34 @@ Start with a limited traffic slice. On policy mismatch, loss of visibility or a 
 
 ## Verification record
 
-The integration tests build the plugin inside Docker. The Web UI tests use the GoBGP 4.12.0 binaries from the VPP 25.10 test image. The two-receiver test runs on local loopback sessions. No production NICs, peers or customer traffic were used.
+The integration tests build the plugin inside Docker. The Web UI tests use the GoBGP 4.12.0 binaries from the VPP 25.10 test image. The two-receiver test runs on local loopback sessions. The physical checks used the isolated X710 lab. No production NICs, peers or customer traffic were used.
 
-### Results for the candidate at `fa06de8`
+### Results for `319d5b5` plus the telemetry changes
 
 | Check | Result |
 |---|---|
-| Web UI with GoBGP 4.12.0 | 1,044 passed across four groups, no skips |
-| VPP 25.10 | 341 passed plus one sanitizer check |
-| VPP 26.06 | 341 passed plus one sanitizer check |
-| Container supervisor | Two tests passed without resource warnings |
+| Web UI with GoBGP 4.12.0 | 1,055 passed across four groups, no skips |
+| VPP 25.10 | 346 passed plus one sanitizer check |
+| VPP 26.06 | 346 passed plus one sanitizer check |
+| Monitoring | Seven tests passed |
+| Container supervisor | Two tests passed |
 | All-in-one and standalone images | Built successfully and passed the smoke suite |
 | Isolated hard stop, VPP crash and restart | Passed |
-| Base and NIC Compose files | Both validated |
+| Base, NIC and monitoring Compose files | Validated |
 | C style and Git whitespace | Passed |
 
-The VPP suites ran during integration. The live Web UI and GoBGP subset ran again after integration, before the last change to handling deletion of a disabled peer. Both candidate images and all four Web UI groups include that change. Docker used its build cache. A clean build on independent infrastructure and physical interface tests remain unverified.
+These full suites ran before the IPv6 parser fix and the `malformed-packets` template. With both in place, the packet, bridge, IPv6 and active scrubbing tests passed 110 of 110 on each VPP version, and the affected tests passed with the address sanitizer on VPP 25.10. Run the full suites again before a release.
+
+Docker used its build cache. A clean build on independent infrastructure remains unverified. The capacity and first correctness runs used an all-in-one image built on 2026-12-17. The lab scrubber now runs an image with the IPv6 fix. The earlier image is kept there as `spillway-allinone:before-ipv6fix`.
 
 ### Build and test commands
 
-Run from the repository root with Bash. The regular suites passed 341 tests on each of VPP 25.10.0-28 and 26.06.0-37. The single sanitizer-only test skipped by each regular build passed on each instrumented build. The 33 live Web UI and GoBGP integration cases also passed separately on each version. These repeat runs are excluded from the totals.
+Run from the repository root with Bash. The regular suites passed 346 tests on each of VPP 25.10.0-28 and 26.06.0-37. The single sanitizer-only test skipped by each regular build passed on each instrumented build.
 
 ```bash
 docker run --rm -v "$PWD:/src:ro" -w /src spillway-clang-format:19 bash -c "find src \( -name '*.c' -o -name '*.h' \) -print0 | xargs -0 clang-format-19 --dry-run --Werror"
 for v in 2510 2606; do
   ./tests/run.sh --vpp "$v" --rebuild-image
-  ./tests/run.sh --vpp "$v" -- -k 'webui or gobgp'
   docker run --rm --network none -e FASTACL_SANITIZE=1 -v "$PWD:/src:ro" fastacl-vpp-test:$v pytest -q -o cache_dir=/tmp/pytest_cache /src/tests/test_sanitizer_smoke.py
 done
 ```
@@ -72,9 +92,12 @@ tail -n 2 /tmp/sw-candidate-group-*.log
 The image checks use temporary containers. The hard-stop test uses no host ports, interfaces or mounts. The smoke script also exercises AF_PACKET on a temporary Docker network.
 
 ```bash
+python3 -m unittest discover -s monitoring
 python3 -Walways -m unittest docker.test_supervisor
 FASTACL_GOBGP_LISTEN_PORT=1179 docker compose config --quiet
 docker compose -f docker-compose.yml -f docker-compose.nic.yml config --quiet
+docker compose -f monitoring/compose.yaml config --quiet
+docker compose -f docker-compose.yml -f monitoring/vpp.yaml config --quiet
 docker build -t spillway-allinone:candidate .
 docker build -t spillway-webui:candidate -f webui/Dockerfile .
 bash docker/test-isolated-restart.sh spillway-allinone:candidate
