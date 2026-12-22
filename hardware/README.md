@@ -184,6 +184,21 @@ Two pinned runs stopped before sending records because the sender had no route. 
 
 The driver starts with 512 RX descriptors after each boot. The lab host now sets 8,160 with an enabled oneshot unit, `spillway-rx-ring.service`, that runs `ethtool -G ens16np0 rx 8160` and is ordered before `docker.service`. After a reboot of the lab VM the NIC had 8,160 descriptors, and the containers, FastACL, the static neighbor and telemetry recovered unaided with an empty rule table.
 
+## Reboot with saved policy, 2026-12-22
+
+The lab VM was rebooted with 24 saved rules, three IP sets, SYN cookies, three peers in mock mode and one announced prefix. The Dell sent 500 UDP packets/s throughout, all of which a saved rule drops. One rule was added just before the reboot, and another expired during it.
+
+| Build | Reboots | Packets at the filter | Passed | Policy and peers | Announced prefix |
+| --- | ---: | ---: | ---: | --- | --- |
+| Interfaces created before the rules | 1 | 22,228 | 375 | Same as before | Lost |
+| Rules loaded before the interfaces | 3 | 17,536 | 0 | Same as before | Back with its next hop, community and target peer |
+
+The web UI was healthy 14 to 16 seconds after the reboot command. A prefix withdrawn before the reboot stayed withdrawn. The hardware rule table stayed empty.
+
+With a saved state that could not be loaded, a container restart left the port out of VPP, 0 of 4 pings were answered and the prefix was not announced. After the state was saved again, the unreadable one discarded and the container restarted, 4 of 4 pings were answered and the prefix was announced.
+
+These were clean reboots. The peers were simulated, so they say nothing about real BGP sessions.
+
 ## Scrubbing correctness, 2026-12-22
 
 The Dell injected handcrafted attack and clean packets together at 300 to 2,000 packets/s. Each packet was tracked at the physical ingress and again at the namespace receiver, so loss before the filter could not count as a successful drop. All packets reached the ingress. These runs test verdicts, not capacity.

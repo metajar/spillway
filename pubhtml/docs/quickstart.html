@@ -476,7 +476,13 @@ show fastacl aggregate-counters</pre>
           <p><code>vppctl</code> commands run under VPP's worker barrier, like the binary API, so they are safe with worker threads running. VPP itself does not save rules, though. The Web UI and REST API save the rule set after each change they make and re-apply it when VPP restarts.</p>
         </div>
 
-        <h3 id="restart-window">When VPP restarts, traffic passes unfiltered for some seconds</h3>
+        <h3 id="restart-window">When VPP restarts, traffic can pass unfiltered for some seconds</h3>
+        <p><strong>The all-in-one container closes this window</strong> for interfaces that <code>interfaces.vpp</code> creates and arms with <code>set interface fastacl &lt;if&gt; enable</code>. With <code>FASTACL_UI_AUTO_RESTORE</code> on, as the image sets it, the container loads the saved rules, IP sets and scrub settings before it runs that file. In the smoke test no ping that a saved rule drops got through while VPP crashed and came back.</p>
+        <ul>
+          <li><strong>If the saved state cannot be loaded, the container does not run <code>interfaces.vpp</code>, and no traffic passes.</strong> The log says so and the Web UI starts. Restore a snapshot, or keep what VPP has with <code>POST /api/persistence/save</code>, discard the unreadable state, then restart the container.</li>
+          <li>A saved rule that redirects to an interface is installed after the interface exists, about a second later. Rules that are refused are quarantined and do not hold the interfaces.</li>
+        </ul>
+        <p>The rest of this section is about bare metal, the standalone Web UI container, a VPP configuration of your own that creates the interfaces, and starts without <code>--auto-restore</code>.</p>
         <p>VPP keeps no rules over a restart. The Web UI notices, reconnects and installs the saved rules again, which took between 1 and 10 seconds in our tests. <strong>From the moment the interfaces are up until then, VPP forwards all traffic unfiltered.</strong> An interface that only the Web UI arms is also unarmed during that time.</p>
         <p>To shorten or close that window, put the commands into the file VPP runs at startup: <code>interfaces.vpp</code> for the container, or on bare metal a file of your own that you name once in <code>startup.conf</code>:</p>
 
@@ -492,7 +498,7 @@ show fastacl aggregate-counters</pre>
           <li><strong>Arm the interface there</strong> with <code>set interface fastacl &lt;if&gt; enable</code>. It is then armed at once, though still without rules.</li>
           <li><strong>Add your most important drop rules there too</strong>, before the line that sets the interface up, for example <code>fastacl rule add order 10 dst 198.51.100.0/24 proto 17 src-port 53 action drop</code>. Keep the same rules in the Web UI: when it restores, it removes rules that it has not saved.</li>
         </ul>
-        <p>In a test with the container, pings that a saved rule drops got through for 2 to 4 seconds after each of three VPP crashes. With the same rule in <code>interfaces.vpp</code> none got through, also three times.</p>
+        <p>In a test with the container before it loaded the rules first, pings that a saved rule drops got through for 2 to 4 seconds after each of three VPP crashes. With the same rule in <code>interfaces.vpp</code> none got through, also three times.</p>
 
         <h2 id="run-tests">6. Run the Integration Test Suite</h2>
         <p>Spillway includes an end-to-end integration test suite that builds <code>fastacl_plugin.so</code>, launches real VPP instances, injects crafted IPv4/IPv6/L2 packets via VPP's packet generator (<code>pg</code>), and verifies every match criterion, active scrubbing engine, GoBGP sync, and Web UI API call:</p>

@@ -210,8 +210,8 @@
                 <td>Run with <code>--auto-restore</code>; the Compose file sets it. Otherwise make a <a href="https://github.com/metajar/spillway/blob/main/webui/README.md#backup-and-restore" target="_blank" rel="noopener">backup</a> before you change IP sets while a choice is open. If the Web UI died during Apply, start it once with <code>--auto-restore</code> before you change anything.</td>
               </tr>
               <tr>
-                <td><strong>Manual BGP announcements are lost when <code>gobgpd</code> restarts.</strong><br>Managed mode does not restart a crashed <code>gobgpd</code> either. Diversions of open incidents are announced again.</td>
-                <td>Check <code>GET /api/bgp/status</code> after a restart and announce them again.</td>
+                <td><strong>Manual BGP announcements are lost when <code>gobgpd</code> restarts on its own.</strong><br>Managed mode does not restart a crashed <code>gobgpd</code> either. When the Web UI starts, it announces them again once the saved rules are in VPP, except those made with a version that did not save their next hop, community and peers. FlowSpec announcements are not made again. Diversions of open incidents are.</td>
+                <td>Look at <code>not_announced</code> in <code>GET /api/bgp/status</code> after a restart, then restart the Web UI or announce them again.</td>
               </tr>
             </tbody>
           </table>
