@@ -4,14 +4,14 @@
 
 Proceed to an isolated site trial. Keep production diversion off until the checks below pass on the intended path. This review uses version 1.0.1 at `319d5b5` plus the X710 telemetry, IPv6 parser and template changes that follow it. It supersedes the review of `fa06de8`.
 
-**The current lab VM is not a valid capacity baseline.** With 500 Mb/s of mixed background traffic it lost 70 of 20,000 clean routed records before the filter, and P99 latency reached 91 ms. No exported loss counter recorded it at the time. The VM has no dedicated CPUs. See [the lab results](hardware/README.md#sustained-and-routed-checks-2026-12-22).
+**The lab VM filters 1 Gb/s of mixed traffic in software without loss.** Losses start at 2 Gb/s and stayed below 0.3% up to 3 Gb/s with pinned CPUs. On a busy host the same VM did far worse. With 500 Mb/s of mixed background traffic it lost 70 of 20,000 clean routed records before the filter, and P99 latency reached 91 ms. No exported loss counter recorded it at the time. The VM still shares its host threads with other VMs. See [the lab results](hardware/README.md#quiet-host-and-pinned-cpus-2026-12-22).
 
 ### Status of the open items
 
 | Item | Status |
 |---|---|
 | Automated suites | Passed in CI with the IPv6 parser and template changes |
-| Routed IPv4 and IPv6 filtering on a virtual egress | Correct verdicts, clean loss under load in one of two runs |
+| Routed IPv4 and IPv6 filtering on a virtual egress | Correct verdicts. No clean loss in six loaded runs on a quiet host, 70 of 20,000 lost in one earlier run on a busy host |
 | Flood, malformed and spoofed traffic at low rate | Passed with an explicit policy. See [the correctness results](hardware/README.md#scrubbing-correctness-2026-12-22) |
 | IPv6 extension header bypass | Fixed in this checkout and verified on the X710 link |
 | Default handling of malformed transport packets | Forwarded unless rules drop them. Install the `malformed-packets` template and add a LAND rule for each protected address |
