@@ -110,7 +110,8 @@ Run it with Docker (no local VPP install or special container privileges needed)
 ```
 
 If VPP, `vpp-dev`, `python3-vpp-api`, `python3-scapy`, and `python3-pytest` are
-already installed locally, run natively without Docker:
+already installed locally, run natively without Docker. Run it as root: a test creates
+a virtual network link.
 
 ```sh
 ./tests/run.sh --native
@@ -122,7 +123,8 @@ The build is off by default, and a full run needs about 15 GB of memory:
 
 ```sh
 # Uses the image that ./tests/run.sh builds
-docker run --rm -e FASTACL_SANITIZE=1 -v "$PWD:/src:ro" fastacl-vpp-test:2510
+docker run --rm --cap-add NET_ADMIN --cap-add IPC_LOCK \
+  -e FASTACL_SANITIZE=1 -v "$PWD:/src:ro" fastacl-vpp-test:2510
 ```
 
 ## Web UI

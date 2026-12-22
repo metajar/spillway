@@ -126,7 +126,7 @@ The routed check sent paired 1,000-byte UDP records over IPv4 and IPv6 through p
 | host | none | 10,000 / 10,000 | 0 | 3.84 / 3.95 | 15.1 | 14% |
 | host | 500 Mb/s | 9,963 / 9,967 | 0 | 91.3 / 91.3 | 187.1 | 37% |
 
-In the last run every record reached the physical interface and the NIC reported no misses. FastACL counted 9,963 and 9,967 matching drops, so the missing packets were lost before the filter. The likely point is the AF_PACKET ring while VPP was not scheduled. A 1 ms timer on the VPP CPU recorded stalls up to 55 ms. **No exported loss counter moved.** The NIC, Linux and VPP receive loss series all stayed at zero. Compare port unicast arrivals with VPP receive packets to detect this loss.
+In the last run every record reached the physical interface and the NIC reported no misses. FastACL counted 9,963 and 9,967 matching drops, so the missing packets were lost before the filter. The likely point is the AF_PACKET ring while VPP was not scheduled. A 1 ms timer on the VPP CPU recorded stalls up to 55 ms. **No exported loss counter moved.** The NIC, Linux and VPP receive loss series all stayed at zero. The [ring loss counter](#ring-loss-counter-2026-12-22) was added afterwards to report this loss.
 
 Host load was not controlled and each routed case ran once. The results do not show that the CPU type caused the difference. Repeat with dedicated physical cores.
 
@@ -135,6 +135,17 @@ VPP has no `main-core` setting here and starts on a different CPU each time, so 
 One cold start of the VM restored the containers, FastACL, the static neighbor and an empty NIC table without intervention. The offload controller failed once before the API was ready and systemd restarted it. No saved policy was present, so policy recovery was not tested.
 
 `port.fdir_sb_match` and `port.rx_unicast` are now exported from one ethtool snapshot. In a 20-second run at 9 Gb/s the port counted 14,628,934 unicast arrivals and 14,628,801 matches. Samples every 0.25 seconds never diverged by more than 1,000 packets. The earlier overcount did not recur and remains unexplained.
+
+### Ring loss counter, 2026-12-22
+
+VPP does not report packets that the kernel drops when its AF_PACKET ring is full. The kernel's `ss` drop count stays at zero too. FastACL now adds them to the interface's `rx-miss`. Two runs of 512-byte frames checked the accounting.
+
+| Case | NIC packets | VPP received | NIC misses | `rx-miss` |
+| --- | ---: | ---: | ---: | ---: |
+| 500 Mb/s, VPP stopped for one second | 704,926 | 597,002 | 0 | 107,926 |
+| 3 Gb/s for four seconds, before the counter existed | 2,713,963 | 2,713,965 | 30,617 | 0 read from the socket |
+
+The totals agree within two packets, the skew between the snapshots. The first case fired the VPP alert in Grafana within about 40 seconds. In the second case the NIC lost the packets before Linux received them, so watch both counters. The loaded routed run that lost 70 records has not been repeated with this counter.
 
 ## Scrubbing correctness, 2026-12-22
 

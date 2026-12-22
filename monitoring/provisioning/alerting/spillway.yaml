@@ -1,0 +1,96 @@
+apiVersion: 1
+groups:
+  - orgId: 1
+    name: Loss before the filter
+    folder: Spillway
+    interval: 30s
+    rules:
+      - uid: spillway-vpp-rx-miss
+        title: VPP missed received packets
+        condition: C
+        for: 0s
+        noDataState: NoData
+        execErrState: Error
+        labels:
+          severity: warning
+        annotations:
+          summary: 'Packets lost before the filter on {{ $labels.interface }}'
+          description: >-
+            VPP did not empty its receive ring in time. Clean and attack traffic is lost alike, and no rule counts it. Check for CPU contention, steal time and core pinning.
+        data:
+          - refId: A
+            relativeTimeRange: {from: 600, to: 0}
+            datasourceUid: spillway
+            model:
+              refId: A
+              instant: true
+              expr: >-
+                sum by(interface) (increase(fastacl_interface_rx_miss_total[5m]))
+          - refId: C
+            datasourceUid: __expr__
+            model:
+              refId: C
+              type: threshold
+              expression: A
+              conditions:
+                - evaluator: {type: gt, params: [0]}
+      - uid: spillway-nic-rx-miss
+        title: NIC missed received packets
+        condition: C
+        for: 0s
+        noDataState: OK
+        execErrState: Error
+        labels:
+          severity: warning
+        annotations:
+          summary: 'Packets lost in the NIC on {{ $labels.device }}'
+          description: >-
+            The host did not empty the NIC receive ring in time. Check packet rate, RX descriptors, queue spread and CPU contention.
+        data:
+          - refId: A
+            relativeTimeRange: {from: 600, to: 0}
+            datasourceUid: spillway
+            model:
+              refId: A
+              instant: true
+              expr: >-
+                sum by(device) (increase(spillway_linux_rx_missed_errors_total[5m])) > 0
+                or sum by(device) (increase(spillway_nic_rx_missed_total[5m]))
+          - refId: C
+            datasourceUid: __expr__
+            model:
+              refId: C
+              type: threshold
+              expression: A
+              conditions:
+                - evaluator: {type: gt, params: [0]}
+      - uid: spillway-scrape-down
+        title: Loss counters unavailable
+        condition: C
+        for: 2m
+        noDataState: Alerting
+        execErrState: Error
+        labels:
+          severity: warning
+        annotations:
+          summary: 'No measurements from {{ $labels.job }}: {{ $labels.source }}'
+          description: >-
+            Packet loss before the filter can go unnoticed, also later: losses during an outage may never raise an alert.
+        data:
+          - refId: A
+            relativeTimeRange: {from: 600, to: 0}
+            datasourceUid: spillway
+            model:
+              refId: A
+              instant: true
+              expr: >-
+                label_replace(up{job=~"spillway|collector"}, "source", "scrape", "", "")
+                or (spillway_source_up and max_over_time(spillway_source_up[1d]) == 1)
+          - refId: C
+            datasourceUid: __expr__
+            model:
+              refId: C
+              type: threshold
+              expression: A
+              conditions:
+                - evaluator: {type: lt, params: [1]}

@@ -20,6 +20,22 @@ The services use Linux host networking and bind to loopback. Reserve ports 3000,
 - Check [targets](http://127.0.0.1:9090/targets) and `docker compose -f monitoring/compose.yaml logs --tail=50`. Optional sources report 0 until available. A missing measurement is never substituted with zero.
 - Re-run `./monitoring/up` to refresh the provisioned dashboards. Stop monitoring with `docker compose -f monitoring/compose.yaml down`. This leaves Spillway and the named volumes intact.
 
+## Alerts
+
+Grafana evaluates three provisioned rules every 30 seconds. See them under **Alerting**, folder **Spillway**.
+
+| Alert | Fires when |
+| --- | --- |
+| VPP missed received packets | VPP lost any packet before the filter in the last five minutes. It needs no stats socket |
+| NIC missed received packets | A NIC reported any receive miss in the last five minutes |
+| Loss counters unavailable | For two minutes Spillway or the collector could not be scraped, or a collector input that worked in the last day stopped. An input you removed on purpose clears after a day |
+
+**No alert is sent until you add a destination.** Grafana's default contact point is empty and sends nothing. Add yours under **Alerting > Contact points**, select it in the default notification policy and use **Test** to confirm delivery.
+
+Any loss fires an alert. Attack traffic counts too, because nobody has classified a packet that was lost before the filter. On `AF_PACKET` interfaces NIC and VPP losses are separate packets. With DPDK, VPP takes its count from the NIC, so one loss can fire both. Some drivers report no misses at all. Losses while the counters are unavailable may never raise an alert.
+
+Grafana reads alert rules only when it starts. After an update run `docker compose -f monitoring/compose.yaml restart grafana`.
+
 ## Enable VPP worker and receive counters
 
 The base dashboards work without a VPP socket. To add one, plan a maintenance window. Changing VPP startup configuration restarts the dataplane. For the stock all-in-one image, **after the first monitoring start**, append the override to your existing Compose command. For example, with the NIC overlay already configured, run

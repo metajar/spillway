@@ -100,8 +100,11 @@ def dashboards():
                ("Host drops · {{device}}", f"rate(spillway_linux_rx_dropped_total{RATE})"),
                note="Separate NIC and Linux counters. Driver accounting can overlap. Check support for missed errors on your NIC."),
          panel("VPP receive loss", "pps",
-               ("{{interface}} · {{reason}}", f"sum by(interface,reason) (rate(spillway_vpp_rx_loss_total{RATE}))"),
-               note="VPP RX misses and buffer exhaustion. Do not add these to Linux or policy counters.")],
+               ("{{interface}} · rx-miss", f"rate(fastacl_interface_rx_miss_total{RATE})"),
+               ("{{interface}} · {{reason}}",
+                f'sum by(interface,reason) (rate(spillway_vpp_rx_loss_total{{reason!="rx-miss"}}{RATE}))'),
+               note="Packets lost between the NIC and the filter, and buffer exhaustion. AF_PACKET rings overflow "
+                    "when VPP gets no CPU time. Do not add these to Linux or policy counters.")],
         [panel("Linux receive rate", "pps",
                ("{{device}}", f"rate(spillway_linux_rx_packets_total{RATE})")),
          panel("Collector inputs · 1 = available", "short", ("{{source}}", "spillway_source_up"))],
