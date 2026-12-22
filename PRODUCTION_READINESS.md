@@ -10,7 +10,7 @@ Proceed to an isolated site trial. Keep production diversion off until the check
 
 | Item | Status |
 |---|---|
-| Automated suites | Full suites passed before the IPv6 parser and template changes. Only the affected tests ran after them |
+| Automated suites | Passed in CI with the IPv6 parser and template changes |
 | Routed IPv4 and IPv6 filtering on a virtual egress | Correct verdicts, clean loss under load in one of two runs |
 | Flood, malformed and spoofed traffic at low rate | Passed with an explicit policy. See [the correctness results](hardware/README.md#scrubbing-correctness-2026-12-22) |
 | IPv6 extension header bypass | Fixed in this checkout and verified on the X710 link |
@@ -41,13 +41,13 @@ Start with a limited traffic slice. On policy mismatch, loss of visibility or a 
 
 The integration tests build the plugin inside Docker. The Web UI tests use the GoBGP 4.12.0 binaries from the VPP 25.10 test image. The two-receiver test runs on local loopback sessions. The physical checks used the isolated X710 lab. No production NICs, peers or customer traffic were used.
 
-### Results for `319d5b5` plus the telemetry changes
+### Results for `2639c53`
 
 | Check | Result |
 |---|---|
-| Web UI with GoBGP 4.12.0 | 1,055 passed across four groups, no skips |
-| VPP 25.10 | 346 passed plus one sanitizer check |
-| VPP 26.06 | 346 passed plus one sanitizer check |
+| Web UI with GoBGP 4.12.0 | 1,055 passed, no skips |
+| VPP 25.10 | 351 passed, sanitizer checks passed |
+| VPP 26.06 | 351 passed, sanitizer checks passed |
 | Monitoring | Seven tests passed |
 | Container supervisor | Two tests passed |
 | All-in-one and standalone images | Built successfully and passed the smoke suite |
@@ -55,13 +55,13 @@ The integration tests build the plugin inside Docker. The Web UI tests use the G
 | Base, NIC and monitoring Compose files | Validated |
 | C style and Git whitespace | Passed |
 
-These full suites ran before the IPv6 parser fix and the `malformed-packets` template. With both in place, the packet, bridge, IPv6 and active scrubbing tests passed 110 of 110 on each VPP version, and the affected tests passed with the address sanitizer on VPP 25.10. Run the full suites again before a release.
+The Web UI, VPP, monitoring, supervisor, image and C style results are from the [CI run](https://github.com/metajar/spillway/actions/runs/51135354599) of `2639c53`, which includes the IPv6 parser fix and the `malformed-packets` template. The smoke suite also passed locally. The sanitizer checks ran locally on both VPP versions and include the new IPv6 packet tests. The isolated restart and Compose checks ran before the parser and template changes and were not repeated.
 
 Docker used its build cache. A clean build on independent infrastructure remains unverified. The capacity and first correctness runs used an all-in-one image built on 2026-12-17. The lab scrubber now runs an image with the IPv6 fix. The earlier image is kept there as `spillway-allinone:before-ipv6fix`.
 
 ### Build and test commands
 
-Run from the repository root with Bash. The regular suites passed 346 tests on each of VPP 25.10.0-28 and 26.06.0-37. The single sanitizer-only test skipped by each regular build passed on each instrumented build.
+Run from the repository root with Bash. The regular suites passed 351 tests on each of VPP 25.10.0-28 and 26.06.0-37. The single sanitizer-only test skipped by each regular build passed on each instrumented build.
 
 ```bash
 docker run --rm -v "$PWD:/src:ro" -w /src spillway-clang-format:19 bash -c "find src \( -name '*.c' -o -name '*.h' \) -print0 | xargs -0 clang-format-19 --dry-run --Werror"
