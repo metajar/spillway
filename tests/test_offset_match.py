@@ -336,3 +336,31 @@ def test_offset_l2_bridge_fragments_max_terms_and_precedence(vpp: VPPInstance):
     p4_hit2 = IP(src="198.18.0.1", dst="10.74.0.3", ttl=64) / UDP(sport=1000, dport=9999) / Raw(b"\xaa\xbb\xcc\xfe")
     p4_miss = IP(src="198.18.0.1", dst="10.74.0.3", ttl=64) / UDP(sport=1000, dport=9999) / Raw(b"\xaa\xbb\xcc\x0f")
     assert len(vpp.send_and_capture([p4_hit1, p4_hit2, p4_miss])) == 1
+
+
+def test_every_payload_bit_alignment_and_width(vpp: VPPInstance):
+    prefix = b"offset-check"
+    for bit in range(8):
+        packets, expected = [], []
+        for width in range(1, 65):
+            port = 10000 + bit * 64 + width
+            value = 0xB49AF12E7C058D63 & ((1 << width) - 1)
+            term = dict(base=OFFSET_BASE_PAYLOAD, byte_offset=len(prefix), bit_offset=bit,
+                        bit_len=width, value=value, mask=0)
+            match = make_api_match(proto=17, dst_port=port, offsets=[term])
+            assert vpp.add_rule(port, match, make_api_action(ACTION_DROP)) == 0
+            nbytes = (bit + width + 7) // 8
+            shift = nbytes * 8 - bit - width
+            hit = (value << shift).to_bytes(nbytes, "big")
+            miss = ((value ^ 1) << shift).to_bytes(nbytes, "big")
+            for case, data in enumerate((hit, miss, hit[:-1])):
+                packet = IP(src="198.18.0.1", dst="10.71.0.2", id=case) / UDP(dport=port) / Raw(prefix + data)
+                packets.append(packet)
+                if case:
+                    expected.append((port, case))
+        passed = vpp.send_and_capture(packets)
+        assert [(p[UDP].dport, p[IP].id) for p in passed] == expected, bit
+
+    counters = vpp.get_counters()
+    assert counters.total_processed == 1536
+    assert counters.total_dropped == 512

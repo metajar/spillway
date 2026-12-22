@@ -304,3 +304,28 @@ def test_ipv4_non_first_fragment_does_not_match_port_rule(vpp: VPPInstance):
     ]
     out = vpp.send_and_capture(pkts)
     assert [p[IP].id for p in out] == [2]
+
+
+def test_exact_udp_matches_across_4096_rules(vpp: VPPInstance):
+    def destination(i):
+        return f"10.20.{i // 256}.{i % 256}"
+
+    for start in range(0, 4096, 32):
+        batch = [
+            dict(order=i + 1, action=make_api_action(ACTION_DROP),
+                 match=make_api_match(dst=destination(i) + "/32", src="198.18.0.1/32",
+                                      proto=17, src_port=12345, dst_port=49871))
+            for i in range(start, start + 32)
+        ]
+        reply = vpp.api.fastacl_rule_add_batch(count=len(batch), rules=batch)
+        assert reply.retval == 0 and reply.n_added == len(batch)
+
+    for start in range(0, 4096, 128):
+        destinations = [destination(i) for i in range(start, start + 128)]
+        packets = [_udp4(dst=dst, dport=port) for dst in destinations for port in (49871, 49872)]
+        out = vpp.send_and_capture(packets)
+        assert [(p[IP].dst, p[UDP].dport) for p in out] == [(dst, 49872) for dst in destinations]
+
+    counters = vpp.get_counters()
+    assert counters.total_processed == 8192
+    assert counters.total_dropped == 4096

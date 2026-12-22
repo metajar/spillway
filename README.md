@@ -154,6 +154,17 @@ except in demo mode with the mock backend. See [`webui/README.md`](webui/README.
 for CLI flags, environment variables, credentials, request limits, the reverse
 proxy setup, and recovery after a VPP restart.
 
+## Optional monitoring
+
+Run `./monitoring/up` on the Linux scrubber host with a viewer API token to
+start Prometheus, Grafana and the read-only collector. See the
+[monitoring guide](monitoring/README.md) for per-worker stats, NIC counters,
+legitimate goodput and processing latency. The application runs independently.
+
+For a dedicated Intel X710 test link, see the [Flow Director lab](hardware/README.md).
+The optional host service verifies a single exact UDP drop and exposes hardware
+counters to the monitoring stack. It is disabled by default.
+
 ## Quick start
 
 Enable the filter on an interface, then install rules:

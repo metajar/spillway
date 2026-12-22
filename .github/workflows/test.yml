@@ -67,6 +67,11 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v5
+      - name: Check optional monitoring
+        run: |
+          python3 -m unittest discover -s monitoring
+          docker compose -f monitoring/compose.yaml config --quiet
+          docker compose -f docker-compose.yml -f monitoring/vpp.yaml config --quiet
       - name: Check supervisor timeouts and signals
         run: python3 -m unittest docker.test_supervisor
       - name: Build deployment images

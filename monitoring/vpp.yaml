@@ -1,0 +1,21 @@
+# SPDX-License-Identifier: Apache-2.0
+# Optional override for the stock all-in-one image only. Use after docker-compose.yml.
+services:
+  spillway:
+    volumes:
+      - ./monitoring/runtime/stats:/run/spillway-stats
+    entrypoint:
+      - /usr/bin/tini
+      - "--"
+      - /bin/bash
+      - -ec
+      - |
+        if [[ -n "$${FASTACL_VPP_CONF:-}" ]]; then
+          echo "Custom VPP config: set the stats socket there instead of using monitoring/vpp.yaml" >&2
+          exit 1
+        fi
+        export FASTACL_VPP_CONF=/run/spillway-vpp.conf
+        cp /etc/vpp/startup.conf "$$FASTACL_VPP_CONF"
+        echo 'statseg { socket-name /run/spillway-stats/stats.sock per-node-counters on }' >> "$$FASTACL_VPP_CONF"
+        exec /usr/local/bin/spillway-entrypoint all-in-one "$$@"
+      - spillway

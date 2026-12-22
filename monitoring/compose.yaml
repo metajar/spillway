@@ -1,0 +1,59 @@
+# SPDX-License-Identifier: Apache-2.0
+name: spillway-monitoring
+x-local: &local
+  network_mode: host
+  restart: unless-stopped
+  security_opt: ["no-new-privileges:true"]
+  cap_drop: [ALL]
+
+services:
+  collector:
+    init: true
+    <<: *local
+    build:
+      context: ..
+      dockerfile: monitoring/Dockerfile
+      args:
+        VPP_REPO: ${VPP_REPO:-2510}
+    read_only: true
+    group_add: ["${STATS_GID:-65534}"]
+    volumes:
+      - ./runtime/inputs:/inputs:ro
+      - ${STATS_DIR:-./runtime/stats}:/stats:ro
+
+  prometheus:
+    <<: *local
+    image: prom/prometheus:v3.16.0
+    labels:
+      spillway.scrape-port: "${SPILLWAY_PORT:-8080}"
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --web.listen-address=127.0.0.1:9090
+      - --storage.tsdb.path=/prometheus
+      - --storage.tsdb.retention.time=15d
+      - --storage.tsdb.retention.size=5GB
+    volumes:
+      - ./runtime/prometheus:/etc/prometheus:ro
+      - metrics:/prometheus
+
+  grafana:
+    <<: *local
+    image: grafana/grafana:13.3.2
+    environment:
+      GF_SERVER_HTTP_ADDR: 127.0.0.1
+      GF_SECURITY_ADMIN_PASSWORD__FILE: /run/secrets/admin
+      GF_USERS_ALLOW_SIGN_UP: "false"
+      GF_ANALYTICS_REPORTING_ENABLED: "false"
+      GF_PLUGINS_PREINSTALL_DISABLED: "true"
+      GF_ANALYTICS_CHECK_FOR_UPDATES: "false"
+      GF_ANALYTICS_CHECK_FOR_PLUGIN_UPDATES: "false"
+      GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH: /dashboards/overview.json
+    volumes:
+      - ./runtime/admin:/run/secrets/admin:ro
+      - ./provisioning:/etc/grafana/provisioning:ro
+      - ./runtime/dashboards:/dashboards:ro
+      - grafana:/var/lib/grafana
+
+volumes:
+  metrics:
+  grafana:

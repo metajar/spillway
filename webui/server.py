@@ -78,6 +78,7 @@ from .models import (
 from .playground import analyze_signature_diff, evaluate_packet
 from .storage import VALID_ROLES, ControlPlaneStore
 
+X710_STATUS = Path("/run/spillway-offload/x710.json")
 STATIC_DIR = Path(__file__).resolve().parent / "static"
 MAX_BODY_BYTES = 4 * 1024 * 1024  # 4 MiB
 REQUEST_TIMEOUT = 10  # seconds of socket inactivity; total for the headers, for a body, and for a login wait
@@ -500,6 +501,16 @@ def _body_text(body: Any, field: str) -> str:
     if not isinstance(value, str):
         raise ValidationError(f"{field} must be a string")
     return value
+
+
+def _x710_receipt():
+    """Only a recent driver readback can confirm an admin's request."""
+    try:
+        if 0 <= time.time() - X710_STATUS.stat().st_mtime <= 5:
+            return json.loads(X710_STATUS.read_text())["request"]
+    except (OSError, ValueError, KeyError, TypeError):
+        pass
+    return None
 
 
 def _decorate_rules(
@@ -3161,25 +3172,31 @@ class FastACLRequestHandler(BaseHTTPRequestHandler):
             self._send_json(HTTPStatus.OK, res)
             return
 
-        # NIC offload requests only; there is no hardware programming backend.
-        offload_reason = "NIC flow programming is not implemented; rule runs in software"
+        offload_reason = "Request recorded. Software filtering remains active pending hardware verification."
         if method == "GET" and path == "/api/offload":
             rules = backend.list_rules()
             linked = linked_rules(store, "hw_offload_rules", rules, {})
             requests = {o["rule_index"]: o for o in store.list_hw_offloads() if o["rule_index"] in linked}
             items = []
+            receipt = _x710_receipt() if len(rules) == 1 else None
             for r in rules:
                 elig, reason, cli = check_hw_offload_eligibility(r)
                 info = requests.get(r.rule_index)
+                active = bool(info and receipt and receipt == {
+                    "rule_index": r.rule_index, "generation": r.stats.generation,
+                    "sw_if_index": info["sw_if_index"], "updated_at": info["updated_at"],
+                })
+                if active:
+                    info = dict(info, status="offloaded", nic_driver="i40e", mode="flow_director")
                 items.append(
                     {
                         "rule_index": r.rule_index,
                         "order": r.order,
                         "action": r.action.type,
                         "eligible": elig,
-                        "reason": offload_reason if info else reason,
+                        "reason": "X710 Flow Director drop verified" if active else offload_reason if info else reason,
                         "cli_cmd": cli,
-                        "offloaded": False,
+                        "offloaded": active,
                         "status": info["status"] if info else "software",
                         "offload_info": info,
                     }

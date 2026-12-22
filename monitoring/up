@@ -1,0 +1,11 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: Apache-2.0
+set -euo pipefail
+cd "$(dirname "$0")"
+python3 setup_stack.py
+if [[ -S "${STATS_DIR:-runtime/stats}/stats.sock" ]]; then
+    export STATS_GID="${STATS_GID:-$(stat -c %g "${STATS_DIR:-runtime/stats}/stats.sock")}"
+fi
+docker compose up -d --build
+python3 setup_stack.py --check
+echo 'Grafana: http://127.0.0.1:3000  User: admin  Initial password file: monitoring/runtime/admin'

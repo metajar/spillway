@@ -1,0 +1,22 @@
+[Unit]
+Description=Spillway X710 isolated lab offload controller
+After=network-online.target docker.service
+Wants=network-online.target
+StartLimitIntervalSec=0
+
+[Service]
+WorkingDirectory=/opt/spillway
+User=spillway
+ExecStart=/usr/bin/python3 -B -m hardware.x710 ens16np0 198.18.0.6 198.18.0.5 49870 49871
+AmbientCapabilities=CAP_NET_ADMIN
+CapabilityBoundingSet=CAP_NET_ADMIN
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+ReadWritePaths=/opt/spillway/status /opt/spillway/monitoring/runtime/inputs
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target
