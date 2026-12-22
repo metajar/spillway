@@ -204,6 +204,13 @@ early after boot, enabling SYN cookies fails with an error and changes nothing.
 VPP stops a startup exec script at the first line that fails, so put
 ``fastacl scrub syn-cookie on`` last, after the rules and interfaces.
 
+On ``AF_PACKET`` host interfaces the kernel drops packets when VPP does not empty the
+receive ring in time. The filter never sees them. The plugin reads their number once
+a second and adds it to ``rx-miss`` in ``show interface`` and ``/if/rx-miss``. Losses
+within about a second of switching the interface up or down are left out. The kernel
+resets its count with each read, so another reader of ``PACKET_STATISTICS`` on VPP's
+socket takes packets away from ``rx-miss``.
+
 Set the L2 mode before enabling fastacl. If you change the L2 mode later,
 disable and re-enable fastacl on the interface to restore the L2 feature.
 

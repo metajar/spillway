@@ -340,6 +340,9 @@ fastacl_rule_reaper_process (vlib_main_t *vm, vlib_node_runtime_t *rt, vlib_fram
   while (1)
     {
       vlib_process_suspend (vm, 1.0);
+      /* Not in a process of its own: with two in the plugin, ASan loses track of the
+       * stack switches and VPP exits. */
+      fastacl_update_ring_loss (vm);
       if (n_ttl_rules == 0)
 	continue;
 

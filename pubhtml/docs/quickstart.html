@@ -515,7 +515,7 @@ show fastacl aggregate-counters</pre>
 pytest -v webui/tests</pre>
         </div>
 
-        <p>To test a plugin built with AddressSanitizer and UndefinedBehaviorSanitizer, set <code>FASTACL_SANITIZE=1</code> inside the test container: <code>docker run --rm -e FASTACL_SANITIZE=1 -v "$PWD:/src:ro" fastacl-vpp-test:2510</code>. The build is off by default, and a full run needs about 15 GB of memory.</p>
+        <p>To test a plugin built with AddressSanitizer and UndefinedBehaviorSanitizer, set <code>FASTACL_SANITIZE=1</code> inside the test container: <code>docker run --rm --cap-add NET_ADMIN --cap-add IPC_LOCK -e FASTACL_SANITIZE=1 -v "$PWD:/src:ro" fastacl-vpp-test:2510</code>. The build is off by default, and a full run needs about 15 GB of memory.</p>
 
         <h2 id="tls-proxy">7. Terminate TLS in Front of the Web UI</h2>
         <p>Bind the Web UI to <code>127.0.0.1:8080</code> with <code>--secure-cookies</code> and terminate HTTPS with Nginx or Caddy on your management VPN/LAN:</p>

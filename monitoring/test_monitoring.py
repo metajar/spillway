@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 import json
 import os
+import re
 import tempfile
 import unittest
 from pathlib import Path
@@ -61,6 +62,16 @@ class MonitoringTests(unittest.TestCase):
             response = collector.collect()
             self.assertNotIn(b'\nspillway_legitimate_bytes_total ', response)
             self.assertIn(b'spillway_source_up{source="measurements"} 0', response)
+
+    def test_alerts_use_exported_metrics(self):
+        root = Path(__file__).parent
+        alerts = (root / "provisioning/alerting/spillway.yaml").read_text()
+        application = (root.parent / "webui/intelligence.py").read_text()
+        names = set(re.findall(r"\b(?:fastacl|spillway)_\w+_total\b", alerts))
+        self.assertEqual(len(names), 3)
+        for name in names:
+            self.assertTrue(name.removeprefix("spillway_") in collector.HELP
+                            or f"# TYPE {name} counter" in application, name)
 
     def test_setup_preserves_credentials_and_mappings(self):
         with tempfile.TemporaryDirectory() as directory, patch.dict(os.environ, SPILLWAY_TOKEN="viewer-token"):

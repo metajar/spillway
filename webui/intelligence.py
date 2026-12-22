@@ -145,12 +145,15 @@ def render_prometheus_metrics(
             "# TYPE fastacl_interface_rx_pps gauge",
             "# HELP fastacl_interface_tx_pps Interface egress packet rate.",
             "# TYPE fastacl_interface_tx_pps gauge",
+            "# HELP fastacl_interface_rx_miss_total Packets lost before the filter because VPP did not read them in time.",
+            "# TYPE fastacl_interface_rx_miss_total counter",
         ]
     )
     for iface in ifaces:
         lbl = f'interface="{_prom_escape(iface["name"])}",role="{_prom_escape(iface.get("role", "idle"))}"'
         lines.append(f"fastacl_interface_rx_pps{{{lbl}}} {iface.get('rx_pps', 0.0)}")
         lines.append(f"fastacl_interface_tx_pps{{{lbl}}} {iface.get('tx_pps', 0.0)}")
+        lines.append(f'fastacl_interface_rx_miss_total{{interface="{_prom_escape(iface["name"])}"}} {iface.get("rx_miss", 0)}')
 
     lines.extend(
         [

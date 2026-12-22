@@ -53,6 +53,7 @@ SHOW_INTERFACE = """\
 TenGigabitEthernet7/0/0 1 up 9000 2000 100 4000 50 3
   rx packets 1000 rx bytes 2000
   tx packets 500 tx bytes 1000 drops 3
+  rx-miss 7
 HundredGigabitEthernet0/0/1 2 up 9000 0 0 0 0 0
 """
 
@@ -88,7 +89,7 @@ def test_parse_show_interface_address_collects_l3_cidrs():
 def test_parse_show_interface_counters_pairs():
     stats = parse_show_interface_counters(SHOW_INTERFACE)
     ten = stats["TenGigabitEthernet7/0/0"]
-    assert ten == {"rx_packets": 1000, "rx_bytes": 2000, "tx_packets": 500, "tx_bytes": 1000, "drops": 3}
+    assert ten == {"rx_packets": 1000, "rx_bytes": 2000, "tx_packets": 500, "tx_bytes": 1000, "drops": 3, "rx_miss": 7}
     # Counters missing from the output stay at 0.
     assert stats["HundredGigabitEthernet0/0/1"]["rx_packets"] == 0
     assert "Name" not in stats

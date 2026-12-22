@@ -2,9 +2,12 @@
  * Copyright (c) 2026 FastNetMon (fastnetmon.com)
  */
 
+#include <linux/if_packet.h>
 #include <vlib/vlib.h>
+#include <vlib/file.h>
 #include <vlib/stats/stats.h>
 #include <vnet/vnet.h>
+#include <vnet/interface/rx_queue_funcs.h>
 #include <fastacl/fastacl.h>
 
 static_always_inline int
@@ -272,5 +275,44 @@ fastacl_update_rates (vlib_main_t *vm)
     {
       fastacl_rule_counter_read (fsm, rule->index, &rule->packet_count, &rule->byte_count);
       fastacl_snapshot_update (&rule->rate_snap, rule->packet_count, rule->byte_count, now);
+    }
+}
+
+/* The kernel drops packets when an AF_PACKET receive ring is full, and only the socket
+ * can tell how many. VPP does not ask, so add them to its rx-miss counter here. */
+void
+fastacl_update_ring_loss (vlib_main_t *vm)
+{
+  static uword *was_up;
+  vnet_main_t *vnm = vnet_get_main ();
+  vnet_interface_main_t *im = &vnm->interface_main;
+  vnet_hw_interface_t *hi;
+
+  pool_foreach (hi, im->hw_interfaces)
+    {
+      if (strcmp (vnet_get_device_class (vnm, hi->dev_class_index)->name, "af-packet"))
+	continue;
+
+      u64 drops = 0;
+      u32 *qi;
+      vec_foreach (qi, hi->rx_queue_indices)
+	{
+	  clib_file_t *file =
+	    clib_file_get (&file_main, vnet_hw_if_get_rx_queue (vnm, *qi)->file_index);
+	  struct tpacket_stats_v3 stats = {};
+	  socklen_t len = sizeof (stats);
+
+	  /* The kernel resets the count with each read. */
+	  if (file &&
+	      !getsockopt (file->file_descriptor, SOL_PACKET, PACKET_STATISTICS, &stats, &len))
+	    drops += stats.tp_drops;
+	}
+
+      /* Nobody empties the ring of an interface that is down: that is no loss. */
+      int is_up = vnet_sw_interface_is_admin_up (vnm, hi->sw_if_index);
+      if (drops && is_up && clib_bitmap_get (was_up, hi->sw_if_index))
+	vlib_increment_simple_counter (im->sw_if_counters + VNET_INTERFACE_COUNTER_RX_MISS,
+				       vm->thread_index, hi->sw_if_index, drops);
+      was_up = clib_bitmap_set (was_up, hi->sw_if_index, is_up);
     }
 }

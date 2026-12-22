@@ -4,7 +4,7 @@
 
 Proceed to an isolated site trial. Keep production diversion off until the checks below pass on the intended path. This review uses version 1.0.1 at `319d5b5` plus the X710 telemetry, IPv6 parser and template changes that follow it. It supersedes the review of `fa06de8`.
 
-**The current lab VM is not a valid capacity baseline.** With 500 Mb/s of mixed background traffic it lost 70 of 20,000 clean routed records before the filter, and P99 latency reached 91 ms. No exported loss counter recorded it. The VM has no dedicated CPUs. See [the lab results](hardware/README.md#sustained-and-routed-checks-2026-12-22).
+**The current lab VM is not a valid capacity baseline.** With 500 Mb/s of mixed background traffic it lost 70 of 20,000 clean routed records before the filter, and P99 latency reached 91 ms. No exported loss counter recorded it at the time. The VM has no dedicated CPUs. See [the lab results](hardware/README.md#sustained-and-routed-checks-2026-12-22).
 
 ### Status of the open items
 
@@ -15,7 +15,7 @@ Proceed to an isolated site trial. Keep production diversion off until the check
 | Flood, malformed and spoofed traffic at low rate | Passed with an explicit policy. See [the correctness results](hardware/README.md#scrubbing-correctness-2026-12-22) |
 | IPv6 extension header bypass | Fixed in this checkout and verified on the X710 link |
 | Default handling of malformed transport packets | Forwarded unless rules drop them. Install the `malformed-packets` template and add a LAND rule for each protected address |
-| Loss between the NIC and VPP | Open. Not visible in the exported counters |
+| Loss between the NIC and VPP | Counted and alerted on since the ring loss counter. Alert delivery needs a destination. The cause of the earlier loss is unproven |
 | Acceptance limits for clean loss, throughput, latency and recovery | Open. The operator has not set them |
 | Cold boot | One lab VM start recovered with no saved policy. Policy, peers and a late NIC are untested |
 | Second physical egress | Open |
@@ -33,7 +33,7 @@ Proceed to an isolated site trial. Keep production diversion off until the check
 
 ### Monitoring and rollback
 
-Alert on failed or timed-out `GET /api/health`, nonzero `unfiltered_interfaces`, true `saved_state_unapplied`, unexpected rule or interface changes, peer loss and routing discrepancies. The public probe checks backend counters with a one-second cache. It cannot prove packets reach the filter. Use independent traffic probes and authenticated `/api/recovery`, `/api/bgp/status` and `/metrics`. Test alert delivery during the trial.
+The optional monitoring stack alerts on packets lost before the filter once you [add a destination](monitoring/README.md#alerts). Also alert on failed or timed-out `GET /api/health`, nonzero `unfiltered_interfaces`, true `saved_state_unapplied`, unexpected rule or interface changes, peer loss and routing discrepancies. The public probe checks backend counters with a one-second cache. It cannot prove packets reach the filter. Use independent traffic probes and authenticated `/api/recovery`, `/api/bgp/status` and `/metrics`. Test alert delivery during the trial.
 
 Start with a limited traffic slice. On policy mismatch, loss of visibility or a breached site limit, withdraw diversion at the upstream router or use the rehearsed bypass. Verify the clean path independently. Restore the previous image and matching configuration on the isolated scrubber. Repeat the path and routing checks before reintroducing traffic.
 

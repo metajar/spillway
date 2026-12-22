@@ -105,6 +105,7 @@ int fastacl_rule_del (u32 rule_index);
 int fastacl_rule_del_all (void);
 void fastacl_clear_counters (void);
 void fastacl_update_rates (vlib_main_t *vm);
+void fastacl_update_ring_loss (vlib_main_t *vm);
 void fastacl_update_aggregate_rates (vlib_main_t *vm);
 void fastacl_scrub_counters_sum (fastacl_main_t *fsm, u64 *policed, u64 *per_src_rl, u64 *shadow,
 				 u64 *redirected, u64 *syn_sent, u64 *syn_pass, u64 *syn_fail,

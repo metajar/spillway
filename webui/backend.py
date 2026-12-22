@@ -1484,7 +1484,7 @@ class VPPBackend(FastACLBackend):
                 link_up = bool(flags & 2)
                 fastacl_on = name in enabled_names
                 m_info = modes.get(name, {"mode": "l3", "bridge_domain": None, "xconnect_peer": None})
-                c_info = stats.get(name, {"rx_packets": 0, "rx_bytes": 0, "tx_packets": 0, "tx_bytes": 0, "drops": 0})
+                c_info = stats.get(name, {"rx_packets": 0, "rx_bytes": 0, "tx_packets": 0, "tx_bytes": 0, "drops": 0, "rx_miss": 0})
 
                 rx_pps = 0.0
                 rx_bps = 0.0
@@ -1534,6 +1534,7 @@ class VPPBackend(FastACLBackend):
                         "tx_packets": c_info["tx_packets"],
                         "tx_bytes": c_info["tx_bytes"],
                         "drops": c_info["drops"],
+                        "rx_miss": c_info["rx_miss"],
                         "rx_pps": rx_pps,
                         "rx_bps": rx_bps,
                         "tx_pps": tx_pps,
@@ -1789,7 +1790,7 @@ def parse_show_interface_counters(text: str) -> dict[str, dict[str, int]]:
             parts = raw.split()
             if len(parts) >= 4 and parts[1].isdigit():
                 cur = parts[0]
-                out[cur] = {"rx_packets": 0, "rx_bytes": 0, "tx_packets": 0, "tx_bytes": 0, "drops": 0}
+                out[cur] = {"rx_packets": 0, "rx_bytes": 0, "tx_packets": 0, "tx_bytes": 0, "drops": 0, "rx_miss": 0}
                 rest = " ".join(parts[4:])
                 _parse_counter_pair(rest, out[cur])
         elif cur is not None:
@@ -1804,6 +1805,7 @@ def _parse_counter_pair(fragment: str, bucket: dict[str, int]) -> None:
         ("tx packets", "tx_packets"),
         ("tx bytes", "tx_bytes"),
         ("drops", "drops"),
+        ("rx-miss", "rx_miss"),
     ):
         m = re.search(rf"\b{label}\s+(\d+)\b", fragment)
         if m:

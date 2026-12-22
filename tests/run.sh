@@ -66,7 +66,8 @@ if [ "$REBUILD_IMAGE" -eq 1 ] || ! docker image inspect "${IMAGE}" >/dev/null 2>
     "${REPO_ROOT}"
 fi
 
-docker run --rm \
+# The capabilities let a test attach VPP to a Linux interface inside the container.
+docker run --rm --cap-add NET_ADMIN --cap-add IPC_LOCK \
   -v "${REPO_ROOT}:/src:ro" \
   "${IMAGE}" \
   pytest -v -o cache_dir=/tmp/pytest_cache /src/tests "${PYTEST_ARGS[@]}"
