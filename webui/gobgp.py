@@ -700,6 +700,8 @@ class GoBGPClient:
                         "communities": user_comms,
                         "target_peer_ids": target_peer_ids,
                         "best": bool(p0.get("best", False)),
+                        # GoBGP names the peer of a route it has learned.
+                        "local": any("peer-address" not in p for p in paths),
                     }
                 )
         return out
@@ -896,6 +898,7 @@ class MockGoBGPClient(GoBGPClient):
                 "communities": communities,
                 "target_peer_ids": t_ids,
                 "best": True,
+                "local": True,
             }
         return {
             "action": "announce",

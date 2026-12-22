@@ -11,6 +11,7 @@ from test_desired_state import Api, RestartableBackend
 from test_unapplied_state import start  # noqa: F401  (fixture)
 from webui import __main__ as webui_main
 from webui.backend import BackendError
+from webui.gobgp import MockGoBGPClient
 from webui.server import _AUTOMATION_PRINCIPAL, QUARANTINE_KEY, UNREADABLE_STATE_KEY
 from webui.storage import ControlPlaneStore
 
@@ -136,6 +137,100 @@ def test_unusable_or_older_records_do_not_stop_the_others(start):  # noqa: F811
     routes, missing = start(_backend(), _routes, *RESTORE)
     assert [r["prefix"] for r in routes] == [PREFIX]
     assert missing == ["192.0.2.0/24", old]
+
+
+def test_open_incident_leaves_a_manual_announcement_alone(start):  # noqa: F811
+    vip = "203.0.113.10/32"
+
+    def fill(api):
+        api.add_peer()
+        second = api.add_peer("192.0.2.253")
+        api.add_vip(bgp_divert_enabled=True)
+        _announce(api, vip, peer_id=second, next_hop="192.0.2.7", target_peer_ids=[second])
+        api.attack()
+        return _routes(api)
+
+    def apply(api):
+        api.server.evaluate_anomalies(_AUTOMATION_PRINCIPAL)
+        assert _routes(api) == ([], [vip])
+        api.ok("POST", "/api/persistence/restore")
+        routes = _routes(api)
+        api.server.evaluate_anomalies(_AUTOMATION_PRINCIPAL)
+        api.ok("POST", f"/api/incidents/{api.store.list_active_incidents()[0]['id']}/resolve")
+        assert _routes(api) == routes
+        return routes
+
+    before = start(_backend(), fill, *RESTORE)
+    assert start(_backend(), apply, *MOCK) == before
+
+
+def test_learned_route_is_not_our_announcement(start, monkeypatch):  # noqa: F811
+    start(_backend(), lambda api: _announce(api, peer_id=api.add_peer()), *RESTORE)
+    announced = []
+
+    def learned(gobgp):
+        return [{"afi": "ipv4", "prefix": PREFIX, "nexthop": "192.0.2.254", "communities": [],
+                 "target_peer_ids": [], "best": True, "local": bool(announced)}]
+
+    monkeypatch.setattr(MockGoBGPClient, "get_status", lambda self: {
+        "connected": True, "neighbors": [], "unicast_rib": learned(self), "flowspec_rib": []})
+    monkeypatch.setattr(MockGoBGPClient, "announce_prefix", lambda self, prefix, **route: announced.append(prefix))
+    assert start(_backend(), _routes, *RESTORE)[1] == [] and announced == [PREFIX]
+
+
+def test_scope_without_a_disabled_peer(start):  # noqa: F811
+    def peer(api, enabled):
+        api.ok("POST", "/api/bgp/peers", {"name": "peer-192.0.2.254", "neighbor_address": "192.0.2.254",
+                                          "peer_asn": 65000, "enabled": enabled})
+
+    def fill(api):
+        first, second = api.add_peer(), api.add_peer("192.0.2.253")
+        _announce(api, target_peer_ids=[first, second])
+        _announce(api, "203.0.113.0/24", target_peer_ids=[first])
+        peer(api, False)
+        return first, second
+
+    def targets(api):
+        def scopes():
+            routes, missing = _routes(api)
+            return {r["prefix"]: r["target_peer_ids"] for r in routes}, missing
+
+        before = scopes()
+        peer(api, True)
+        return before, scopes()
+
+    first, second = start(_backend(), fill, *RESTORE)
+    # Never to all peers because its only one is disabled.
+    assert start(_backend(), targets, *RESTORE) == (
+        ({PREFIX: [second]}, ["203.0.113.0/24"]),
+        ({PREFIX: [first, second], "203.0.113.0/24": [first]}, []))
+
+
+def test_prefix_waits_until_the_interface_is_filtered(start):  # noqa: F811
+    class Refusing(RestartableBackend):
+        refuse = True
+
+        def set_interface(self, sw_if_index, enable):
+            if self.refuse:
+                raise BackendError("refused")
+            super().set_interface(sw_if_index, enable)
+
+    def fill(api):
+        api.ok("POST", "/api/interfaces/1", {"enable": False})
+        api.ok("POST", "/api/interfaces/1", {"enable": True})
+        _announce(api, peer_id=api.add_peer())
+
+    def arm(api):
+        waiting = _routes(api)
+        api.backend.refuse = False
+        api.server._interfaces_pending = dict.fromkeys(api.server._interfaces_pending)  # due at once
+        api.server.check_node_state()
+        return waiting, _routes(api)[1]
+
+    start(_backend(), fill, *RESTORE)
+    backend = Refusing(demo=False, simulate_traffic=False)
+    RestartableBackend.set_interface(backend, 1, False)
+    assert start(backend, arm, *RESTORE) == (([], [PREFIX]), [])
 
 
 # ---------------------------------------------------------------------------

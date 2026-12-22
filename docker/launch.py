@@ -3,6 +3,7 @@
 
 import http.client
 import ipaddress
+import itertools
 import json
 import math
 import os
@@ -177,14 +178,33 @@ def vppctl(env, *command, timeout=READY_SECONDS):
     return result.stdout + result.stderr
 
 
-def configure_interfaces(env):
+# These fail for a rule or IP set that the saved state has already put into VPP.
+MAY_BE_SAVED = re.compile(r"\s*fastacl\s+(rule\s+add|ipset\s+create)\s")
+ALREADY_THERE = re.compile(r"duplicate rule|fastacl_ipset_create returned -116$")
+
+
+def configure_interfaces(env, rules_loaded):
     """Run the operator's VPP commands before the web UI starts: it re-applies saved toggles only once, by name."""
     if not INTERFACES.is_file():
         return
     print(f"[spillway] Running {INTERFACES}", flush=True)
-    output = vppctl(env, "exec", str(INTERFACES)).strip()
+    if not rules_loaded:
+        run_commands(env, "exec", str(INTERFACES))
+        return
+    part = RUN / "interfaces.vpp"
+    for saved, lines in itertools.groupby(INTERFACES.read_text().splitlines(), lambda line: bool(MAY_BE_SAVED.match(line))):
+        if saved:
+            for line in lines:
+                run_commands(env, line.strip(), allow=ALREADY_THERE)
+        else:
+            part.write_text("\n".join(lines) + "\n")
+            run_commands(env, "exec", str(part))
+
+
+def run_commands(env, *command, allow=None):
+    output = vppctl(env, *command).strip()
     # vppctl exits with 0 even if a command fails, and VPP skips the commands after it.
-    if re.search(r"^(exec|connect):", output, re.M):
+    if re.search(r"^(exec|connect|fastacl [a-z ]+):", output, re.M) and not (allow and allow.search(output)):
         raise StartupError(f"{INTERFACES}: {output}")
 
 
@@ -200,8 +220,12 @@ def preload(sup, args, env, **kwargs):
             time.sleep(0.05)
     finally:
         if loader.poll() is None:
-            loader.kill()
-            loader.wait()
+            loader.send_signal(signal.SIGINT)  # it removes its copy of the database
+            try:
+                loader.wait(timeout=2)
+            except subprocess.TimeoutExpired:
+                loader.kill()
+                loader.wait()
     return loader.returncode == 0
 
 
@@ -277,8 +301,9 @@ def launch(mode, argv):
             sup.ready("VPP API socket", [sys.executable, __file__, "vpp-probe", args.api_socket, args.api_json or ""],
                       daemon_env, READY_SECONDS, lambda: socket_error(args.api_socket), **ui_user)
             if any(name == "VPP" for name, _ in sup.children):
-                if not INTERFACES.is_file() or not args.auto_restore or preload(sup, args, daemon_env, **ui_user):
-                    configure_interfaces(daemon_env)
+                preloaded = INTERFACES.is_file() and args.auto_restore
+                if not preloaded or preload(sup, args, daemon_env, **ui_user):
+                    configure_interfaces(daemon_env, preloaded)
                     check_interfaces_at = time.monotonic() + 10
                 else:
                     os.environ["SPILLWAY_INTERFACES_HELD"] = "1"

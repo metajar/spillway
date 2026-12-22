@@ -179,7 +179,7 @@ def test_get_status_parses_global_neighbors_and_ribs(fake_gobgp):
     rib = {r["prefix"]: r for r in status["unicast_rib"]}
     assert rib["203.0.113.0/24"] == {
         "afi": "ipv4", "prefix": "203.0.113.0/24", "nexthop": "192.0.2.1",
-        "communities": ["65001:666"], "target_peer_ids": [3], "best": True,
+        "communities": ["65001:666"], "target_peer_ids": [3], "best": True, "local": True,
     }
     assert rib["2001:db8::/32"]["nexthop"] == "2001:db8::1"
     assert status["flowspec_rib"][0]["afi"] == "ipv4-flowspec"

@@ -191,9 +191,9 @@ The lab VM was rebooted with 24 saved rules, three IP sets, SYN cookies, three p
 | Build | Reboots | Packets at the filter | Passed | Policy and peers | Announced prefix |
 | --- | ---: | ---: | ---: | --- | --- |
 | Interfaces created before the rules | 1 | 22,228 | 375 | Same as before | Lost |
-| Rules loaded before the interfaces | 3 | 17,536 | 0 | Same as before | Back with its next hop, community and target peer |
+| Rules loaded before the interfaces | 4 | 22,267 | 0 | Same as before | Back with its next hop, community and target peer |
 
-The web UI was healthy 14 to 16 seconds after the reboot command. A prefix withdrawn before the reboot stayed withdrawn. The hardware rule table stayed empty.
+The web UI was healthy 14 to 17 seconds after the reboot command. A prefix withdrawn before the reboot stayed withdrawn. The hardware rule table stayed empty.
 
 With a saved state that could not be loaded, a container restart left the port out of VPP, 0 of 4 pings were answered and the prefix was not announced. After the state was saved again, the unreadable one discarded and the container restarted, 4 of 4 pings were answered and the prefix was announced.
 

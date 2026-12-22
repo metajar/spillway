@@ -970,8 +970,10 @@ def _retry_incident_diversion(
         live = {item["prefix"] for item in list_rib()} if list_rib else set()
     except (GoBGPError, OSError):
         return
+    manual = store.list_announcements()
     for inc, intent in intents:
-        if not intent:
+        # A manual announcement has its own next hop and peers, and outlasts the incident.
+        if not intent or intent["prefix"] in manual:
             continue
         prefix = intent["prefix"]
         # Do not take ownership of a route already present in GoBGP. Conversely,

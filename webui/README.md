@@ -345,7 +345,11 @@ interfaces that `interfaces.vpp` creates and arms: they
    saved rules or settings are missing in VPP, an operator must choose **Apply saved
    state** or **Keep what VPP has**. Until then, changes to rules, IP sets and scrub
    settings are not saved. See [Errors and recovery](#errors-and-recovery).
-6. Check the status of your threat feeds. Feeds over 8 MiB, incomplete ones and
+6. If the panel shows an *unreadable* state from before the upgrade, discard it or restore
+   another state. Until then the all-in-one container does not run `interfaces.vpp` at its
+   start, and no traffic passes. Announce manual BGP prefixes once more: earlier versions
+   did not save what is needed to announce them after a restart.
+7. Check the status of your threat feeds. Feeds over 8 MiB, incomplete ones and
    compressed ones are now refused, and the IP set keeps its old entries. Split a larger
    feed into several feeds with a set each.
 
