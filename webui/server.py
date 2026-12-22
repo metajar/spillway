@@ -48,6 +48,7 @@ from .intelligence import (
     export_desired_state,
     export_operator_state,
     fetch_threat_feed,
+    incident_prefixes,
     ingest_bgp_flowspec_json,
     ipset_names,
     keep_ipset_entries,
@@ -596,6 +597,9 @@ class FastACLWebServer(ThreadingHTTPServer):
         self._recovery_delay = 0.0
         self._recovery_not_before = 0.0
         self._last_recovery_error: str | None = None
+        # The container left the interfaces out of VPP, so diverted traffic would be lost.
+        self.interfaces_held = False
+        self._announcement_notes: list[str] = []
         # (source, username digest) -> [attempts, window end]
         self._login_attempts: dict[tuple[str, bytes], list[float]] = {}
         self._login_in_flight: dict[str, int] = {}  # source -> password checks
@@ -803,6 +807,66 @@ class FastACLWebServer(ThreadingHTTPServer):
 
     def startup_restore_failed(self, error: str) -> None:
         self._last_recovery_error = error
+
+    def _announcements_wait(self) -> str | None:
+        """Why traffic must not be attracted now, or None if it would be filtered."""
+        if self.interfaces_held:
+            return "the interfaces are held down"
+        if self.backend.recovery_required or self.unapplied() or load_unreadable(self.store):
+            return "the saved state is not in VPP"
+        live = self.backend.interface_filters()
+        if any(on and name in live and not live[name][1] for name, on in self._interface_toggles.items()):
+            return "an interface is not filtered yet"
+        return None
+
+    def not_announced(self, rib: list[dict[str, Any]]) -> list[str]:
+        """The recorded prefixes this node does not announce; a route learned from a peer does not count."""
+        recorded = {p for peer in self.store.list_bgp_peers() for p in peer["announced_prefixes"]}
+        return sorted((recorded | set(self.store.list_announcements())) - {r["prefix"] for r in rib if r["local"]})
+
+    def announce_saved_prefixes(self, *, peer_id: int | None = None) -> None:
+        """Announce the recorded prefixes GoBGP does not have, e.g. after a reboot. Never raises.
+
+        Diverted traffic must not arrive before it is filtered, so nothing is announced while
+        the saved state is not in VPP. With ``peer_id``, that peer was set up again: the
+        prefixes for it are announced once more, since they may have been narrowed without it.
+        """
+        try:
+            saved = self.store.list_announcements()
+            if not saved and not any(p["announced_prefixes"] for p in self.store.list_bgp_peers()):
+                return
+            status = self.gobgp.get_status()
+            missing = self.not_announced(status.get("unicast_rib") or [])
+            again = [p for p in saved if p in missing or peer_id in saved[p]["target_peer_ids"]]
+            unknown = [p for p in missing if p not in saved and p not in incident_prefixes(self.store)]
+            notes = []
+            if unknown:
+                notes.append("Not announced again, since an earlier version did not save next hop, community and "
+                             f"peers: {', '.join(unknown)}. Announce or withdraw them")
+            wait = "GoBGP does not answer" if not status["connected"] else self._announcements_wait() if again else None
+            if again and wait:
+                notes.append(f"Saved prefixes are not announced, because {wait}: {', '.join(again)}")
+            elif again:
+                enabled = {p["id"] for p in self.store.list_bgp_peers() if p["enabled"]}
+                for prefix in again:
+                    route = saved[prefix]
+                    # GoBGP refuses a scope with a peer that is gone. Without any peer left the
+                    # route must not go to all of them.
+                    targets = [i for i in route["target_peer_ids"] if i in enabled]
+                    try:
+                        if route["target_peer_ids"] and not targets:
+                            raise GoBGPError("none of its peers is enabled")
+                        self.gobgp.announce_prefix(prefix, **{**route, "target_peer_ids": targets})
+                    except (GoBGPError, ValidationError, OSError) as exc:
+                        notes.append(f"Could not announce saved prefix {prefix} again: {exc}")
+                    else:
+                        _LOG.warning("Announced saved prefix %s again", prefix)
+            if notes != self._announcement_notes:  # automation asks in every cycle
+                for note in notes:
+                    _LOG.warning("%s", note)
+            self._announcement_notes = notes
+        except Exception as exc:
+            _LOG.error("Could not announce saved prefixes again (%s)", type(exc).__name__)
 
     def clear_recovery_leftovers(self, *, restored: dict[str, Any] | None = None) -> dict[str, Any]:
         """Forget what recovery set aside, once an operator has replaced the rule set.
@@ -1102,6 +1166,7 @@ class FastACLWebServer(ThreadingHTTPServer):
                     self.backend, self._interface_toggles, self._interfaces_pending)
                 self._engine_pending = apply_engine_switches(
                     self.backend, self._node_state(), self._engine_pending)
+                self.announce_saved_prefixes()
 
     def _node_state_loop(self, interval: float) -> None:
         failed = False
@@ -1170,6 +1235,7 @@ class FastACLWebServer(ThreadingHTTPServer):
                 if not error:
                     retry_quarantine(self.backend, self.store, self.persist_desired_state)
                     self.persist_desired_state()
+                    self.announce_saved_prefixes()
             except Exception as exc:
                 self._last_recovery_error = f"{type(exc).__name__}: {exc}"
                 raise
@@ -1223,8 +1289,11 @@ class FastACLWebServer(ThreadingHTTPServer):
     def evaluate_anomalies(
         self, principal: AuthPrincipal, simulated_telemetry: dict[str, dict[str, float]] | None = None
     ) -> dict[str, Any]:
+        if incident_prefixes(self.store) & set(self.store.list_announcements()):
+            self.announce_saved_prefixes()  # the evaluation leaves those to their manual announcement
         res = evaluate_vip_anomalies(
-            self.backend, self.store, gobgp=self.gobgp, simulated_telemetry=simulated_telemetry
+            self.backend, self.store, gobgp=self.gobgp, simulated_telemetry=simulated_telemetry,
+            divert=not self.interfaces_held,
         )
         # Persist not only new incidents: rearm after TTL expiry, ownership
         # transfers and scrub-mode changes mutate live state without opening a
@@ -2326,6 +2395,8 @@ class FastACLRequestHandler(BaseHTTPRequestHandler):
                     raise
                 raise _FilterStaysOn(str(exc)) from exc
             self._audit(principal, "interface.toggle", f"sw_if#{sw_if_index}", {"enable": enable})
+            if enable:
+                self.server.announce_saved_prefixes()
             self._send_json(
                 HTTPStatus.OK,
                 {"sw_if_index": sw_if_index, "fastacl_enabled": enable},
@@ -2645,6 +2716,7 @@ class FastACLRequestHandler(BaseHTTPRequestHandler):
                 self._send_error_json(HTTPStatus.INTERNAL_SERVER_ERROR, "Desired state could not be saved")
                 return
             self._audit(principal, "persistence.save", store.db_path, {"discarded": unapplied} if unapplied else None)
+            self.server.announce_saved_prefixes()
             self._send_json(HTTPStatus.OK, {"saved": True, "db_path": store.db_path,
                                             **({"ipsets_not_saved": not_saved} if not_saved else {})})
             return
@@ -2674,6 +2746,7 @@ class FastACLRequestHandler(BaseHTTPRequestHandler):
             self._audit(principal, "persistence.restore", store.db_path, {**res, **discarded})
             # The saved state was written without the quarantined rules, so they are kept and retried.
             retry_quarantine(backend, store, self.server.persist_desired_state, principal)
+            self.server.announce_saved_prefixes()
             self._send_json(HTTPStatus.OK, res)
             return
 
@@ -2746,6 +2819,7 @@ class FastACLRequestHandler(BaseHTTPRequestHandler):
             if self.server._last_recovery_error == unreadable["error"]:
                 self.server._last_recovery_error = None
             self._audit(principal, "recovery.unreadable.discard", "unreadable state", _unreadable_summary(unreadable))
+            self.server.announce_saved_prefixes()
             self._send_json(HTTPStatus.OK, {"discarded": True})
             return
 
@@ -2845,6 +2919,7 @@ class FastACLRequestHandler(BaseHTTPRequestHandler):
                     tids = entry.get("target_peer_ids") or []
                     entry["target_peer_names"] = [peer_names_by_id.get(i, f"peer#{i}") for i in tids]
             status["peers"] = peers
+            status["not_announced"] = self.server.not_announced(status.get("unicast_rib") or [])
             self._send_json(HTTPStatus.OK, status)
             return
 
@@ -2921,6 +2996,7 @@ class FastACLRequestHandler(BaseHTTPRequestHandler):
                         ebgp_multihop_ttl=peer["ebgp_multihop_ttl"],
                     )
                     live_synced = True
+                    self.server.announce_saved_prefixes(peer_id=peer["id"])
                 except GoBGPError:
                     live_error = "GoBGP peer sync failed"
             self._audit(principal, "bgp.peer_upsert", peer["name"], {"neighbor": addr, "live_synced": live_synced})
@@ -2948,6 +3024,7 @@ class FastACLRequestHandler(BaseHTTPRequestHandler):
             for prefix in existing.get("announced_prefixes") or []:
                 if prefix not in shared:
                     gobgp.withdraw_prefix(prefix)
+                    store.forget_announcement(prefix)
             live_errors = []
             if existing["enabled"] and existing.get("neighbor_address"):
                 try:
@@ -3000,13 +3077,14 @@ class FastACLRequestHandler(BaseHTTPRequestHandler):
                 else:
                     res = gobgp.withdraw_prefix(cidr)
 
-                if peer is not None:
-                    cur = list(peer.get("announced_prefixes", []))
-                    if action == "announce" and cidr not in cur:
-                        cur.append(cidr)
-                    elif action == "withdraw":
-                        cur = [p for p in cur if p != cidr]
-                    store.update_bgp_announced(peer["id"], cur)
+                with store.transaction():
+                    if action == "withdraw":
+                        store.forget_announcement(cidr)
+                    else:
+                        store.save_announcement(cidr, res["nexthop"], res["community"], res["target_peer_ids"])
+                        if peer is not None:
+                            cur = peer["announced_prefixes"]
+                            store.update_bgp_announced(peer["id"], cur if cidr in cur else cur + [cidr])
 
                 self._audit(principal, f"bgp.{action}", cidr, res)
             self._send_json(

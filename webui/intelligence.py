@@ -812,12 +812,14 @@ def evaluate_vip_anomalies(
     *,
     gobgp: GoBGPClient | None = None,
     simulated_telemetry: dict[str, dict[str, float]] | None = None,
+    divert: bool = True,
 ) -> dict[str, Any]:
     """Evaluate VIPs, committing local state before attempting optional BGP diversion."""
     with backend.rule_transaction(scrub=True), store.transaction():
         result = _evaluate_vip_anomalies(backend, store, simulated_telemetry=simulated_telemetry)
     try:
-        _retry_incident_diversion(store, gobgp, result)
+        if divert:
+            _retry_incident_diversion(store, gobgp, result)
     except Exception as exc:
         # The local changes are committed and the caller still has to persist
         # them; the next evaluation retries the diversion.
@@ -951,6 +953,22 @@ def _diversion_key(incident_id: int) -> str:
     return f"incident_diversion:{incident_id}"
 
 
+def incident_prefixes(store: ControlPlaneStore) -> set[str]:
+    """The prefixes diverted for open incidents, which _retry_incident_diversion() announces."""
+    intents = [store.load_kv(_diversion_key(inc["id"])) for inc in store.list_active_incidents()]
+    return {intent["prefix"] for intent in intents if intent}
+
+
+def _manual_prefixes(store: ControlPlaneStore) -> set[str]:
+    """The manual announcements which incidents leave alone: they have their own next hop and peers.
+
+    Not one whose peers are all gone or disabled, which would leave the prefix undiverted.
+    """
+    enabled = {p["id"] for p in store.list_bgp_peers() if p["enabled"]}
+    return {prefix for prefix, route in store.list_announcements().items()
+            if not route["target_peer_ids"] or enabled & set(route["target_peer_ids"])}
+
+
 def _retry_incident_diversion(
     store: ControlPlaneStore, gobgp: GoBGPClient | None, result: dict[str, Any]
 ) -> None:
@@ -962,8 +980,9 @@ def _retry_incident_diversion(
         live = {item["prefix"] for item in list_rib()} if list_rib else set()
     except (GoBGPError, OSError):
         return
+    manual = _manual_prefixes(store)
     for inc, intent in intents:
-        if not intent:
+        if not intent or intent["prefix"] in manual:
             continue
         prefix = intent["prefix"]
         # Do not take ownership of a route already present in GoBGP. Conversely,
@@ -1085,6 +1104,8 @@ def _withdraw_incident_diversion(
     diversion = store.load_kv(_diversion_key(incident_id))
     if diversion and diversion["owned"]:
         prefix = diversion["prefix"]
+        if prefix in _manual_prefixes(store):
+            return None
         for other in active_others:
             key = _diversion_key(other["id"])
             secondary = store.load_kv(key)
@@ -1094,9 +1115,7 @@ def _withdraw_incident_diversion(
         else:
             if gobgp is not None:
                 gobgp.withdraw_prefix(prefix)
-            for peer in store.list_bgp_peers():
-                if prefix in peer["announced_prefixes"]:
-                    store.update_bgp_announced(peer["id"], [p for p in peer["announced_prefixes"] if p != prefix])
+            store.forget_announcement(prefix)
             return prefix
     return None
 

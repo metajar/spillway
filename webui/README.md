@@ -242,7 +242,10 @@ at the proxy.
   lists them with the error. Operators can retry them, admins can discard them.
   Rules marked permanent are not retried.
 - A saved state that cannot be applied at all is kept as *unreadable* until an
-  admin discards it or another state is restored.
+  admin discards it or another state is restored. While it is kept, a start of the
+  all-in-one container does not run `interfaces.vpp`, so no traffic passes, and saved
+  BGP prefixes are not announced. See
+  [what happens when VPP restarts](https://spillway.henrynetworks.com/docs/quickstart.html#restart-window).
 - Cluster sync answers `409` and pushes nothing while this node has quarantined
   rules or an unreadable state.
 - Restoring a snapshot also quarantines the rules it cannot install, and reports
@@ -292,7 +295,9 @@ runs the UI, with the path from `FASTACL_UI_DB`.
 These steps are for an upgrade to 1.0. The Web UI does not show its version, so note the
 git commit you run. Read the changes before you upgrade, and make a
 [backup](#backup-and-restore) first. Upgrading stops VPP in the container, so traffic is
-interrupted and then passes unfiltered for some seconds until the rules are back.
+interrupted. It then passes unfiltered for some seconds until the rules are back, except on
+interfaces that `interfaces.vpp` creates and arms: they
+[wait for the rules](https://spillway.henrynetworks.com/docs/quickstart.html#restart-window).
 
 1. Coming from a version whose `docker-compose.yml` set the default password `fastacl`,
    change that password in the UI first: the new container refuses to start while it is in
@@ -340,7 +345,11 @@ interrupted and then passes unfiltered for some seconds until the rules are back
    saved rules or settings are missing in VPP, an operator must choose **Apply saved
    state** or **Keep what VPP has**. Until then, changes to rules, IP sets and scrub
    settings are not saved. See [Errors and recovery](#errors-and-recovery).
-6. Check the status of your threat feeds. Feeds over 8 MiB, incomplete ones and
+6. If the panel shows an *unreadable* state from before the upgrade, discard it or restore
+   another state. Until then the all-in-one container does not run `interfaces.vpp` at its
+   start, and no traffic passes. Announce manual BGP prefixes once more: earlier versions
+   did not save what is needed to announce them after a restart.
+7. Check the status of your threat feeds. Feeds over 8 MiB, incomplete ones and
    compressed ones are now refused, and the IP set keeps its old entries. Split a larger
    feed into several feeds with a set each.
 

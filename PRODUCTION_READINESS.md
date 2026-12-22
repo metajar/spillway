@@ -17,7 +17,7 @@ Proceed to an isolated site trial. Keep production diversion off until the check
 | Default handling of malformed transport packets | Forwarded unless rules drop them. Install the `malformed-packets` template and add a LAND rule for each protected address |
 | Loss between the NIC and VPP | Counted and alerted on since the ring loss counter. Alert delivery needs a destination. The cause of the earlier loss is unproven |
 | Acceptance limits for clean loss, throughput, latency and recovery | Open. The operator has not set them |
-| Cold boot | One lab VM start recovered with no saved policy. Policy, peers and a late NIC are untested |
+| Cold boot | Four lab reboots restored saved rules, IP sets, SYN cookies, simulated peers and a prefix, and no packet passed before the rules. See [the reboot results](hardware/README.md#reboot-with-saved-policy-2026-12-22). Real BGP sessions, power loss, large rule sets and a late NIC are untested |
 | Second physical egress | Open |
 | Independent withdrawal and rollback | Open |
 | More than one NIC rule, NIC table exhaustion | Open. The controller supports one exact UDP rule |
