@@ -564,6 +564,10 @@ def test_dashboard_reads_match_backend(client):
     assert client.request("POST", "/api/counters/clear", {}) == (200, {"cleared": True})
     status, templates = client.request("GET", "/api/templates")
     assert status == 200 and templates["templates"]
+    for template in templates["templates"]:
+        rules = template.get("rules") or [template["rule"]]
+        status, added = client.request("POST", "/api/rules/batch", {"rules": rules})
+        assert (status, added["added"]) == (201, len(rules)), template["id"]
 
 
 def test_persistence_save_and_flowspec_sync(client):

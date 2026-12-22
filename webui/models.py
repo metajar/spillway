@@ -1836,6 +1836,41 @@ RULE_TEMPLATES: list[dict[str, Any]] = [
         },
     },
     {
+        "id": "malformed-packets",
+        "name": "Malformed and Impossible Packets",
+        "category": "Malformed",
+        "description": "Drop invalid TCP flags, truncated TCP/UDP headers, port 0 and loopback or multicast "
+                       "sources, for all destinations. Also drops fragments of datagrams above 63 KB.",
+        "rules": [
+            {"order": 60 + i, "match": match, "action": {"type": "drop"}}
+            for i, match in enumerate([
+                {"src": "127.0.0.0/8"},
+                {"src": "224.0.0.0/3"},
+                {"src": "ff00::/8"},
+                {"src": "::1/128"},
+                # Later fragments carry no L4 header: they are short, and read as port 0.
+                {"dst": "0.0.0.0/0", "proto": 6, "pkt_len": [0, 39], "fragment": {"flags": 0, "mask": 2}},
+                {"dst": "0.0.0.0/0", "proto": 17, "pkt_len": [0, 27], "fragment": {"flags": 0, "mask": 2}},
+                {"ip_version": 6, "proto": 6, "pkt_len": [0, 59], "fragment": {"flags": 0, "mask": 2}},
+                {"ip_version": 6, "proto": 17, "pkt_len": [0, 47], "fragment": {"flags": 0, "mask": 2}},
+                {"proto": 6, "tcp_flags": {"value": 0x00, "mask": 0x16}},  # none of SYN, RST, ACK
+                {"proto": 6, "tcp_flags": {"value": 0x03, "mask": 0x03}},  # SYN+FIN
+                {"proto": 6, "tcp_flags": {"value": 0x06, "mask": 0x06}},  # SYN+RST
+                # A TCP data offset below 5 words is shorter than the TCP header.
+                {"proto": 6, "offsets": [{"base": "l4", "byte_offset": 12, "bit_len": 4, "value": 0, "mask": 0xC}]},
+                {"proto": 6, "offsets": [{"base": "l4", "byte_offset": 12, "bit_len": 4, "value": 4}]},
+                {"proto": 6, "either_port": 0, "fragment": {"flags": 0, "mask": 2}},
+                {"proto": 17, "dst_port": 0, "fragment": {"flags": 0, "mask": 2}},
+                # A UDP length below 8 is shorter than the UDP header.
+                {"proto": 17, "offsets": [{"base": "l4", "byte_offset": 4, "bit_len": 16, "value": 0, "mask": 0xFFF8}]},
+                # Fragment offset near 64 KB: reassembly would overflow (ping of death).
+                {"dst": "0.0.0.0/0", "offsets": [
+                    {"base": "l3", "byte_offset": 6, "bit_offset": 3, "bit_len": 13, "value": 0x1F00, "mask": 0x1F00},
+                ]},
+            ])
+        ],
+    },
+    {
         "id": "low-ttl-spoof",
         "name": "Spoofed Low-TTL / Fixed IP-ID Filter",
         "category": "Botnet Fingerprint",

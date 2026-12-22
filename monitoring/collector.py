@@ -14,7 +14,7 @@ SOCKET = Path("/stats/stats.sock")
 QUEUE = re.compile(r"rx[_-]?(?:queue[_-]?|q)?(\d+)[_.-]packets|rx_packets_(\d+)|queue_(\d+)_rx_packets")
 
 
-NIC_COUNTERS = ("policy_drops_total", "rx_missed_total", "flow_entries", "flow_capacity")
+NIC_COUNTERS = ("rx_unicast_total", "policy_drops_total", "rx_missed_total", "flow_entries", "flow_capacity")
 HELP = {
     "source_up": "One when a telemetry source returned usable measurements.",
     "worker_packets_total": "Packets processed by a Spillway VPP graph node.",
@@ -25,7 +25,8 @@ HELP = {
     "linux_rx_dropped_total": "Receive drops reported by Linux.",
     "linux_rx_errors_total": "Receive errors reported by Linux.",
     "nic_rx_missed_total": "Receive misses measured by a NIC or DPDK driver.",
-    "nic_policy_drops_total": "Packets intentionally discarded by a hardware filter.",
+    "nic_rx_unicast_total": "Unicast packets received at the physical port.",
+    "nic_policy_drops_total": "Hardware policy counter, estimated from sideband matches on the lab X710.",
     "nic_flow_entries": "Occupied hardware flow entries.",
     "nic_flow_capacity": "Maximum entries in the measured hardware flow table.",
     "legitimate_bytes_total": "Verified legitimate payload bytes delivered downstream.",

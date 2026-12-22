@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Rules, Offsets, IP Sets &amp; Threat Feeds — Spillway Documentation</title>
-  <meta name="description" content="Authoring Spillway FlowSpec rules: all 12 RFC 8955/8956 match criteria, L3/L4/Payload bit &amp; byte offsets, payload substrings, negation, named IP sets, threat feeds, policing, shadow mode, and all 17 built-in templates.">
+  <meta name="description" content="Authoring Spillway FlowSpec rules: all 12 RFC 8955/8956 match criteria, L3/L4/Payload bit &amp; byte offsets, payload substrings, negation, named IP sets, threat feeds, policing, shadow mode, and all 18 built-in templates.">
   <link rel="icon" type="image/svg+xml" href="../favicon.svg">
   <link rel="stylesheet" href="../assets/css/tokens.css">
   <link rel="stylesheet" href="../assets/css/site.css?v=1.0">
@@ -103,7 +103,7 @@
         <p>Clicking <strong>Add Rule</strong> opens Spillway's right slide-over composer while keeping your active ruleset and order numbers visible on the left. Choose whichever authoring flow fits the moment:</p>
         <ol>
           <li><strong>Visual Builder:</strong> Full form covering all 12 RFC types, interactive 3-state TCP &amp; fragment bitmask matrices, <code>!not</code> negation pills, byte/bit offsets with presets, policing/redirect fields, shadow/TTL toggles, and a live VPP CLI preview.</li>
-          <li><strong>DDoS Mitigation Templates:</strong> 17 templates across Amplification, Rate Limiting, TCP, Fragmentation, Botnet Fingerprinting, Traffic Engineering, Policy, Observability, and Payload Offsets—install in one click or customize before applying.</li>
+          <li><strong>DDoS Mitigation Templates:</strong> 18 templates across Amplification, Rate Limiting, TCP, Fragmentation, Botnet Fingerprinting, Traffic Engineering, Policy, Observability, and Payload Offsets—install in one click or customize before applying.</li>
           <li><strong>CLI Script &amp; JSON Batch Import:</strong> Paste or upload <code>.cli</code> or <code>.json</code> rulesets, validate with live preview, and install all or nothing: one invalid line, or a rule VPP cannot take, refuses the whole import. Rules that already exist are skipped.</li>
           <li><strong>Bulk CIDR List Builder:</strong> Paste mixed IPv4 and IPv6 hosts/CIDRs and expand them with shared direction, action, protocol, port, and sample ratio in a single batch, also all or nothing.</li>
         </ol>
@@ -223,7 +223,7 @@ show fastacl ipsets</pre>
           </figcaption>
         </figure>
 
-        <h2 id="templates">All 17 Built-In DDoS Mitigation Templates</h2>
+        <h2 id="templates">All 18 Built-In DDoS Mitigation Templates</h2>
         <p>Available in the Web UI Rule Composer under <strong>Templates</strong> and via <code>GET /api/templates</code>:</p>
 
         <div class="table-scroll">
@@ -244,6 +244,7 @@ show fastacl ipsets</pre>
               <tr><td><code>syn-flood</code></td><td>TCP</td><td>TCP SYN-only drop on HTTPS with 900s auto-expire TTL.</td></tr>
               <tr><td><code>rst-flood</code></td><td>TCP</td><td>Drops TCP RST flood (<code>value 0x04, mask 0x04</code>).</td></tr>
               <tr><td><code>ip-frag-flood</code></td><td>Fragmentation</td><td>Drops non-initial IP fragments (<code>flags 0x02, mask 0x06</code>).</td></tr>
+              <tr><td><code>malformed-packets</code></td><td>Malformed</td><td>Installs 17 drop rules for invalid TCP flags, truncated TCP/UDP headers, port 0, loopback or multicast sources and oversized fragments. Applies to all destinations.</td></tr>
               <tr><td><code>low-ttl-spoof</code></td><td>Botnet Fingerprint</td><td>Drops anomalous low-TTL (<code>1-8</code>) spoofed flood packets.</td></tr>
               <tr><td><code>dscp-remark-scavenger</code></td><td>Traffic Engineering</td><td>Remarks suspicious bulk UDP flows to Scavenger DSCP 8 (CS1).</td></tr>
               <tr><td><code>allow-only-https</code></td><td>Policy</td><td>Drops all TCP to web VIP except 443 via <code>not dst-port 443</code>.</td></tr>
@@ -277,7 +278,7 @@ show fastacl ipsets</pre>
         <li><a href="#actions">Actions, Shadow &amp; TTL</a></li>
         <li><a href="#offsets-substr">Bit/Byte Offsets &amp; Substrings</a></li>
         <li><a href="#ipsets-feeds">Named IP Sets &amp; Feeds</a></li>
-        <li><a href="#templates">17 Built-In Templates</a></li>
+        <li><a href="#templates">18 Built-In Templates</a></li>
       </ul>
     </aside>
   </div>

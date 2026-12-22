@@ -191,6 +191,13 @@ headers and could not reach a tunnelled client. They go to the rules instead and
 are counted as "scrub challenge skipped (tunnelled)". UDP knock, which sends
 nothing back, still applies to them.
 
+IPv6 packets are dropped before the rules when they go on behind the part of the
+extension header chain that VPP follows: 4 headers or 256 bytes, counted from the
+fixed header. Their ports are unknown, so no rule or challenge could be trusted
+with them. The same goes for first fragments that end before the end of the TCP, UDP
+or ICMPv6 header, and for jumbograms. A permit rule does not exempt them. They are counted as "packets dropped
+(IPv6 header chain too long)".
+
 SYN cookies are keyed with random bytes that the kernel gives when they are first
 enabled, and which are kept until VPP exits. If the kernel cannot give any yet,
 early after boot, enabling SYN cookies fails with an error and changes nothing.

@@ -370,7 +370,8 @@ typedef struct
   u8 pkt_proto;
   u8 is_ip6;
   u8 unparseable;
-  u8 decapped; /* ip0 is the inner header of a tunnelled packet */
+  u8 decapped;	/* ip0 is the inner header of a tunnelled packet */
+  u8 l4_hidden; /* IPv6 headers go on past the part of the chain that was parsed */
   u8 pkt_ttl;
   u16 pkt_ip_id;
   u16 pkt_vlan_id;
@@ -396,7 +397,8 @@ typedef struct
   _ (REDIRECTED, "packets redirected or DSCP-remarked")                                            \
   _ (SCRUB_CHALLENGED, "packets answered with active scrub challenge")                             \
   _ (SCRUB_DROPPED, "packets dropped by active scrub challenge")                                   \
-  _ (SCRUB_TUNNELLED, "scrub challenge skipped (tunnelled)")
+  _ (SCRUB_TUNNELLED, "scrub challenge skipped (tunnelled)")                                       \
+  _ (L4_HIDDEN, "packets dropped (IPv6 header chain too long)")
 
 typedef enum
 {

@@ -62,7 +62,7 @@ def test_verified_lifecycle(lab, monkeypatch):
         if op == "-u":
             return "16 RX rings available\nTotal 1 rules\n" + "\n".join(controller.expected) if active else "Total 0 rules"
         if op == "-S":
-            return "port.fdir_sb_match: 20"
+            return "port.fdir_sb_match: 20\nport.rx_unicast: 19"
         assert op == "-N"
         assert args == (("delete", "0") if active else tuple(controller.flow))
         active = not active
@@ -70,6 +70,9 @@ def test_verified_lifecycle(lab, monkeypatch):
     monkeypatch.setattr(controller, "tool", tool)
     controller.sync()
     assert active
+    counters = json.loads(x710.STATUS.read_text())["hardware"]["ens16np0"]
+    assert counters["policy_drops_total"] == 20
+    assert counters["rx_unicast_total"] == 19
     assert server._x710_receipt() == {"rule_index": 7, "generation": 3, "sw_if_index": 1, "updated_at": 123}
     os.utime(x710.STATUS, (0, 0))
     assert server._x710_receipt() is None

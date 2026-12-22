@@ -102,3 +102,78 @@ RX queue 2 gained exactly 3,524,651 packets across the two 8,160-descriptor runs
 Two 120-second hardware runs averaged 9 Gb/s with 1,518-byte frames. Neither showed new Linux receive misses or matching FastACL drops. The first run recorded 88,624,470 sideband matches against only 87,830,386 port unicast arrivals. That discrepancy is unresolved. The 595-ping sample lasted 121.3 seconds and overlapped link teardown, with seven lost replies. During this run a separate TCP probe on the Linux addresses received all 6,000 ordered 12,500-byte records over 60 seconds at 10 Mb/s. Its application acknowledgement P99 was 4.88 ms. This probe bypassed VPP and cannot establish inline goodput or VPP processing latency.
 
 The repeat omitted the TCP probe and ended ping sampling before teardown. All 525 pings returned. Sideband matches increased by 87,775,883 and unicast arrivals by 87,776,527. Use the X710 metric as an estimate until verified independently. The data does not establish exact lossless throughput, long-duration stability, multi-rule NIC capacity or small-frame line rate.
+
+## Sustained and routed checks, 2026-12-22
+
+The scrubber is a 16-vCPU KVM guest with no CPU pinning on a shared host. These runs used 8,160 RX descriptors, set live. A reboot restores 512. All software rows are one 500 Mb/s flow of 512-byte frames for 60 seconds. Every run received all 270 ping replies.
+
+| Guest CPU type | RX coalescing | FastACL drops | NIC RX misses | Steal on the VPP CPU |
+| --- | --- | ---: | ---: | ---: |
+| x86-64-v2-AES | adaptive | 7,045,774 | 3,173 | not recorded |
+| x86-64-v2-AES | fixed 20 µs | 7,028,647 | 20,239 | not recorded |
+| x86-64-v2-AES | adaptive | 7,048,915 | 0 | 17% |
+| x86-64-v2-AES | adaptive | 7,048,930 | 0 | 11% |
+| host | adaptive | 7,048,947 | 0 | 8% |
+
+A 30-second run of 64-byte frames at 50 Mb/s also recorded 2,232,212 drops and no misses. The fixed 20 µs run overlapped a CI run on a workstation VM that probably shares the host, so it does not show that adaptive coalescing is better. The cause of the NIC misses is unproven.
+
+The routed check sent paired 1,000-byte UDP records over IPv4 and IPv6 through physical ingress, VPP and a veth egress to a receiver in a network namespace. A rule on payload byte 7, bit 7 blocked half. Each family offered 10,000 clean records over 20 seconds, about 4 Mb/s. The background was 500 Mb/s of IMIX UDP in 16 flows, all dropped by a second software rule. Latency runs from the kernel timestamp at physical ingress to the receiver.
+
+| Guest CPU type | Background | Clean received, IPv4 / IPv6 | Blocked received | P99 ms, IPv4 / IPv6 | Max ms | Steal on the VPP CPU |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| x86-64-v2-AES | none | 10,000 / 10,000 | 0 | 1.99 / 2.02 | 5.0 | 10% |
+| x86-64-v2-AES | 500 Mb/s | 10,000 / 10,000 | 0 | 4.83 / 3.90 | 23.0 | 22% |
+| host | none | 10,000 / 10,000 | 0 | 3.84 / 3.95 | 15.1 | 14% |
+| host | 500 Mb/s | 9,963 / 9,967 | 0 | 91.3 / 91.3 | 187.1 | 37% |
+
+In the last run every record reached the physical interface and the NIC reported no misses. FastACL counted 9,963 and 9,967 matching drops, so the missing packets were lost before the filter. The likely point is the AF_PACKET ring while VPP was not scheduled. A 1 ms timer on the VPP CPU recorded stalls up to 55 ms. **No exported loss counter moved.** The NIC, Linux and VPP receive loss series all stayed at zero. Compare port unicast arrivals with VPP receive packets to detect this loss.
+
+Host load was not controlled and each routed case ran once. The results do not show that the CPU type caused the difference. Repeat with dedicated physical cores.
+
+VPP has no `main-core` setting here and starts on a different CPU each time, so the lab leaves `cores` unmapped. RSS placement also changed across the reboot. The same flow moved from queue 2 to queue 7.
+
+One cold start of the VM restored the containers, FastACL, the static neighbor and an empty NIC table without intervention. The offload controller failed once before the API was ready and systemd restarted it. No saved policy was present, so policy recovery was not tested.
+
+`port.fdir_sb_match` and `port.rx_unicast` are now exported from one ethtool snapshot. In a 20-second run at 9 Gb/s the port counted 14,628,934 unicast arrivals and 14,628,801 matches. Samples every 0.25 seconds never diverged by more than 1,000 packets. The earlier overcount did not recur and remains unexplained.
+
+## Scrubbing correctness, 2026-12-22
+
+The Dell injected handcrafted attack and clean packets together at 300 to 2,000 packets/s. Each packet was tracked at the physical ingress and again at the namespace receiver, so loss before the filter could not count as a successful drop. All packets reached the ingress. These runs test verdicts, not capacity.
+
+| Traffic | Protection | Attack passed | Clean delivered |
+| --- | --- | ---: | ---: |
+| 20 malformed or spoofed classes together | 19 explicit drop rules | 0 of 400 | 64 of 64 |
+| 12 built-in drop templates, one at a time | The template | 0 | All |
+| Single UDP source, 1,500 packets | Per-source policer, 50 pps, burst 50 | 103, about 100 expected | 100 of 100 |
+| ICMP echo flood, 1,500 packets | Policer, 100 pps, burst 100 | 203, about 200 expected | 60 of 60 |
+| Blocklisted IPv4 and IPv6 sources | IP sets | 0 of 470 | 74 of 74 |
+| SYN and forged ACK floods, IPv4 and IPv6 | SYN cookies | 0 of 1,600 | 180 of 180 |
+| DNS query flood | DNS TC=1 | 0 of 400 | 60 of 60 |
+| One-shot spoofed UDP flood | UDP knock | 0 of 1,000 | 20 of 20 |
+| Attack inside GRE, GRE with key, IPIP and VXLAN | Decapsulation and a port rule | 0 of 100 | 100 of 100 |
+| Combined attack, 5,600 packets | Rules, SYN cookies and DNS TC=1 | 0 | See below |
+
+During the combined attack a real client completed 30 of 30 UDP exchanges and 9 of 10 TCP connections. The first connection was reset, as SYN cookies require. UDP knock dropped the first packet from each of 30 clients and delivered every retry.
+
+The `low-ttl-spoof`, `allow-only-https` and `payload-substr-sig` templates ship in shadow mode and drop nothing until enforced. Shadow was removed for these tests.
+
+### Gaps found
+
+- **IPv6 extension headers bypassed port rules and SYN cookies. Fixed.** Four or more extension headers, or a single options header of 240 bytes, hid the transport header. VPP's `ip6_ext_header_walk` stops at four headers and 256 bytes. First fragments that end before the ports and packets with a jumbogram length did the same. The filter now drops all of these before the rules and counts them as `packets dropped (IPv6 header chain too long)`.
+- **Malformed transport packets are forwarded by default.** VPP rejects bad IPv4 checksums, versions and lengths, expired TTL, fragment offset 1 and all IPv4 options. Without rules, abnormal TCP flags, truncated TCP and UDP headers, port 0, LAND packets and loopback or multicast sources pass. The `malformed-packets` template drops these except LAND, which needs a rule for each protected address. No rule can check a transport checksum, a UDP length beyond the packet or a TCP data offset beyond the packet.
+- **SYN cookies challenge only SYN and ACK packets.** SYN-ACK, RST, FIN, null and Xmas floods passed until flag rules were added. DNS TC=1 likewise ignores DNS responses.
+- **`dns-amp` misses trailing fragments.** They carry no ports. Pair it with `ip-frag-flood`, which also drops legitimate fragments.
+- **IPv4 TCP split inside its header skips SYN cookies.** A SYN whose first fragment holds only 16 bytes of the TCP header passed all 20 times with SYN cookies alone. The `malformed-packets` template dropped all 20.
+
+### Repeat with the fix on the X710 link
+
+The scrubber ran an image built from this checkout.
+
+| Traffic | Protection | Attack passed | Clean delivered |
+| --- | --- | ---: | ---: |
+| 160 IPv6 packets with a hidden transport header, eight forms | A port rule followed by a permit rule for the whole address | 0 | 50 of 50 |
+| The same 160 packets | SYN cookies only | 0 | 50 of 50 |
+| 360 malformed packets | `malformed-packets` template | 0 | 132 of 132 |
+| Combined attack, 2,580 packets | The template, SYN cookies and DNS TC=1 | 0 | 20 of 20 UDP, 5 of 6 TCP |
+
+The clean IPv6 packets had up to three extension headers, a 128-byte options header, first and later fragments, and a chain without a next header. The failed TCP connection was the reset that SYN cookies require.

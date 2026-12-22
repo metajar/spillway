@@ -33,6 +33,12 @@ class MonitoringTests(unittest.TestCase):
         self.assertIn('spillway_nic_policy_drops_total{device="nic"} 20', mapped)
         self.assertIn('spillway_nic_flow_capacity{device="nic"} 64', mapped)
 
+    def test_unicast_counter_is_independent_of_sideband_matches(self):
+        hardware = {"nic": {"policy_drops_total": 20, "rx_unicast_total": 19}}
+        metrics = list(collector.measurements({"hardware": hardware}))
+        self.assertIn('spillway_nic_rx_unicast_total{device="nic"} 19', metrics)
+        self.assertIn('spillway_nic_policy_drops_total{device="nic"} 20', metrics)
+
     def test_hardware_loss_is_separate_from_policy(self):
         metrics = list(collector.measurements({"hardware": {"port0": {"rx_missed_total": 17}}}))
         self.assertEqual(metrics, ['spillway_nic_rx_missed_total{device="port0"} 17'])

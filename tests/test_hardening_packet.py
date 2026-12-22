@@ -16,6 +16,7 @@ from scapy.all import (
     ICMPv6MLReport2,
     IP,
     IPv6,
+    IPv6ExtHdrFragment,
     IPv6ExtHdrHopByHop,
     Raw,
     TCP,
@@ -661,6 +662,79 @@ def test_gre_routing_bit_is_not_peeled(vpp: VPPInstance):
     c = vpp.get_counters()
     assert c.total_dropped == 1
     assert c.total_processed == 2
+
+
+def _dest_opt(next_header: int, size: int = 8) -> bytes:
+    return bytes([next_header, size // 8 - 1, 1, size - 4]) + bytes(size - 4)
+
+
+def _ip6_behind(n_headers: int, next_header: int, rest: bytes, fl: int, size: int = 8) -> IPv6:
+    chain = b"".join(
+        _dest_opt(60 if i < n_headers - 1 else next_header, size) for i in range(n_headers)
+    )
+    return IPv6(src="2001:db8:1::1", dst="2001:db8:e1::1", hlim=64, nh=60, fl=fl) / Raw(chain + rest)
+
+
+def _ip6_fragment(next_header: int, data: bytes, fl: int, more: int = 1) -> IPv6:
+    header = IPv6ExtHdrFragment(nh=next_header, offset=0, m=more, id=fl)
+    return IPv6(src="2001:db8:1::1", dst="2001:db8:e1::1", hlim=64, fl=fl) / header / Raw(data)
+
+
+def test_ipv6_transport_header_out_of_reach_is_dropped(vpp: VPPInstance):
+    """A header chain longer than the parser follows never hides a packet from the rules."""
+    assert vpp.add_rule(
+        10, make_api_match(proto=17, dst_port=53, is_ip6=True), make_api_action(ACTION_DROP)
+    ) == 0
+    # A wide rule behind the port rule must not let the hidden port through either.
+    assert vpp.add_rule(
+        20, make_api_match(dst="2001:db8:e1::/48"), make_api_action(ACTION_PERMIT)
+    ) == 0
+    dns = bytes(UDP(sport=1000, dport=53) / Raw(b"dns-query"))
+    web = bytes(UDP(sport=1000, dport=80) / Raw(b"web-query"))
+    first_fragment = bytes([17, 0, 0, 1, 0, 0, 0, 7])
+    later_fragment = bytes([17, 0, 0, 65, 0, 0, 0, 7])
+    reason = "packets dropped (IPv6"
+
+    hidden = [
+        _ip6_behind(4, 17, dns, 1),
+        _ip6_behind(7, 17, dns, 2),
+        _ip6_behind(1, 17, dns, 3, size=240),
+        _ip6_behind(3, 44, first_fragment + dns, 4),
+        _ip6_behind(4, 17, web, 5),
+        # First fragments that end before the ports, or inside the TCP header.
+        _ip6_fragment(60, _dest_opt(17), 6),
+        _ip6_fragment(60, _dest_opt(17, 128)[:16], 7),
+        _ip6_fragment(6, bytes(TCP(sport=1000, dport=80, flags="S"))[:16], 8),
+        # A jumbogram length with the data still there.
+        IPv6(src="2001:db8:1::1", dst="2001:db8:e1::1", nh=0, plen=0, fl=9) / Raw(_dest_opt(17) + dns),
+    ]
+    before = _node_error_count(vpp, "fastacl-filter", reason)
+    assert len(vpp.send_and_capture(hidden)) == 0
+    assert _node_error_count(vpp, "fastacl-filter", reason) - before == len(hidden)
+    assert vpp.get_counters().total_dropped == len(hidden)
+
+    reachable = [
+        _ip6_behind(3, 17, web, 11),
+        _ip6_behind(1, 17, web, 12, size=128),
+        _ip6_behind(3, 44, later_fragment + web, 13),  # no fragment but the first has ports
+        _ip6_behind(4, 59, b"", 14),  # no next header
+        _ip6_behind(4, 59, b"trailing", 15),
+        _ip6_behind(1, 50, b"encrypted-payload", 16),
+        _ip6_fragment(17, web, 17),
+        _ip6_fragment(60, _dest_opt(6) + bytes(TCP(sport=1000, dport=80)), 18),
+        _ip6_fragment(17, web, 19, more=0),
+        _ip6_behind(1, 17, b"", 20),  # ends where the UDP header would start
+    ]
+    assert [p[IPv6].fl for p in vpp.send_and_capture(reachable)] == list(range(11, 21))
+    assert len(vpp.send_and_capture([_ip6_behind(3, 17, dns, 31)])) == 0
+
+
+def test_ipv6_header_chain_does_not_evade_syn_cookies_or_decap(vpp: VPPInstance):
+    _scrub_config(vpp, syn_cookie=True, tunnel_decap=True)
+    syn = bytes(TCP(sport=40000, dport=443, flags="S", seq=1000))
+    assert len(vpp.send_and_capture([_ip6_behind(4, 6, syn, 1)])) == 0
+    tunnelled = IP(src="10.1.1.1", dst="10.2.2.2", proto=41) / Raw(bytes(_ip6_behind(4, 6, syn, 2)))
+    assert len(vpp.send_and_capture([tunnelled])) == 0
 
 
 def test_malformed_packet_zoo_stays_up_and_blocks(vpp: VPPInstance):
